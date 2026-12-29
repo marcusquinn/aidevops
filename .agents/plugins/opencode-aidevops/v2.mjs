@@ -13,6 +13,7 @@ import { createOutputSandboxReader, createOutputSandboxRecorder } from "./bounde
 import { compactingHook } from "./compaction.mjs";
 import { createCompactionAutoContinueGuard } from "./compaction-lifecycle.mjs";
 import { createV2CompactionReplay } from "./compaction-replay-v2.mjs";
+import { createHarnessMonitor, createPrimaryRefresh } from "./v2-harness.mjs";
 import { compactV2Reminders } from "./v2-instruction-reminders.mjs";
 import { INTENT_FIELD } from "./intent-tracing.mjs";
 import { loadModelRouting } from "./model-routing.mjs";
@@ -505,12 +506,12 @@ export async function setupAidevopsV2(ctx) {
     // Terminal title status is owned by the V2 TUI entrypoint (v2-plugin/tui.mjs):
     // this service process has no reliable terminal and must not write titles.
 
-    const primaryProfiles = loadV2PrimaryProfiles(ACTIVE_AGENTS_DIR);
-    const customPrimaryProfiles = loadV2CustomPrimaryProfiles(
-      AGENTS_DIR,
-      primaryProfiles,
-      { restricted: isRestrictedConversation(conversation) },
-    );
+    const primaries = createPrimaryRefresh(() => {
+      const primary = loadV2PrimaryProfiles(ACTIVE_AGENTS_DIR);
+      const custom = loadV2CustomPrimaryProfiles(AGENTS_DIR, primary,
+        { restricted: isRestrictedConversation(conversation) });
+      return { primary, custom };
+    }, ctx.agent.reload && (() => ctx.agent.reload()));
     const modelRouting = loadModelRouting([
       process.env.AIDEVOPS_MODEL_ROUTING_TABLE,
       join(AGENTS_DIR, "custom", "configs", "model-routing-table.json"),
@@ -519,8 +520,10 @@ export async function setupAidevopsV2(ctx) {
     const canOfferReceipt = Boolean(baseTools.aidevops_objective_receipt) && !isHeadless();
     let managedResearch = false;
     await register(registrations, ctx.agent.transform((editor) => {
-      registerV2PrimaryProfiles(editor, primaryProfiles);
-      registerV2CustomPrimaryProfiles(editor, customPrimaryProfiles);
+      // Re-read the deployed policy on native reload, not just at plugin setup.
+      const { primary, custom } = primaries.profiles(editor);
+      registerV2PrimaryProfiles(editor, primary);
+      registerV2CustomPrimaryProfiles(editor, custom);
       const existing = editor.get("research-only");
       registerV2SubagentProfiles(editor, { agentsDir: AGENTS_DIR, routing: modelRouting });
       managedResearch = !existing && Boolean(editor.get("research-only")) && !isRestrictedConversation(conversation);
@@ -609,6 +612,7 @@ export async function setupAidevopsV2(ctx) {
     const notifySubmission = createSubmissionNotice(directory, isHeadless(), isRestrictedConversation(conversation));
     await register(registrations, ctx.session.hook("prompt", async (event) => {
       await sessionRootRecovery.prompt(event);
+      await primaries.prompt(async () => (await getSessionInfo(event.sessionID)).agent);
       compactionReplay.recordPrompt(event);
       // t18888: after the verbatim record, deliver pending session-bus messages
       // with this turn (V2 has no synthetic user-message parts).
@@ -658,9 +662,11 @@ export async function setupAidevopsV2(ctx) {
       event.messages = legacy.messages;
     };
     const cacheMonitor = createOpenAICacheMonitor(directory);
+    const harness = createHarnessMonitor();
     await register(registrations, ctx.session.hook("context", async (event) => {
       await transformContext(event, { includeSteering: true });
       applyV2ReasoningOutputBudget(event, reasoningOutputBudget, catalogSnapshot);
+      harness.capture(event, primaries.managed(event.agent));
       cacheMonitor.capture(event);
     }));
     await register(registrations, ctx.session.hook("compaction", async (event) => {
@@ -706,7 +712,7 @@ export async function setupAidevopsV2(ctx) {
     }));
 
     const observe = createV2Observer({
-      childLineage: createChildLineage(modelRouting), handleEvent, cacheMonitor,
+      childLineage: createChildLineage(modelRouting), handleEvent, cacheMonitor, harness,
       resolveSessionModel: (sessionID) => sessionModels.resolve(sessionID),
     });
     const providerErrorHandler = createProviderErrorHandler({ client, isHeadless,

@@ -115,8 +115,8 @@ the shim drops caller session identity, headless flags, and bundle pins before
 any command without `--standalone`/`--server` (GH#32498). A TUI started from a
 Tabby recovery marker directory opens that marker's project directory instead.
 Plugin log lines `Session greeting skipped for <session>: <reason>` explain a
-missing greeting. To check parity, compare a fresh session's `core/instructions`
-in the V2 `instruction_state` table with the V1 system prompt.
+missing greeting. Compare a fresh V2 `instruction_state` → `core/instructions`
+with the V1 system prompt, or [verify a running V2 session](harness-status.md).
 
 V2 promotion requires all six gates below (retained for future major version
 bumps). All six gates passed on `@opencode/cli` `2.4.6` (tracked in GH#35902),

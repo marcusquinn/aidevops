@@ -63,6 +63,7 @@ export function consumeV2Completion(event, started, key) {
     id: data.assistantMessageID, sessionID: data.sessionID, role: "assistant",
     providerID: begin.data.model.providerID, modelID: begin.data.model.id,
     agent: begin.data.agent, variant: begin.data.model.variant,
+    ...(begin.policyFingerprint && { policyFingerprint: begin.policyFingerprint }),
     tokens: completionTokens(data.tokens), cost: data.cost, finish: data.finish,
     time: { created: begin.created, completed: event.created },
   } } };
@@ -80,7 +81,7 @@ function rememberBounded(map, key, value) {
 export function createV2CompletionNormalizer() {
   const started = new Map();
   const sessionModels = new Map();
-  return (event, observedRouting, fallbackModel) => {
+  return (event, observedRouting, fallbackModel, policyFingerprint) => {
     const type = event?.type;
     const data = event?.data;
     if (type === "session.deleted" && data?.sessionID) {
@@ -94,7 +95,7 @@ export function createV2CompletionNormalizer() {
     if (type === "session.step.started") {
       // Bind lineage to the same start/end identity as tokens and model.
       // Replayed or unfinished starts cannot bleed into the next message.
-      rememberBounded(started, key, { data, created: event.created, observedRouting });
+      rememberBounded(started, key, { data, created: event.created, observedRouting, policyFingerprint });
       rememberBounded(sessionModels, data?.sessionID, sanitizeV2Model(data?.model));
       return null;
     }
@@ -107,7 +108,7 @@ export function createV2CompletionNormalizer() {
 
 // Project only identified lifecycle and completion evidence. Catalogue changes
 // and stream fragments still reach the original permission, recovery and bus hooks.
-export function createV2Observer({ childLineage, handleEvent, resolveSessionModel, cacheMonitor }) {
+export function createV2Observer({ childLineage, handleEvent, resolveSessionModel, cacheMonitor, harness }) {
   const normalizeCompletion = createV2CompletionNormalizer();
   const lastModelBySession = new Map();
   const context = { resolveSessionModel };
@@ -116,7 +117,7 @@ export function createV2Observer({ childLineage, handleEvent, resolveSessionMode
     if (event?.type === "session.step.started") rememberBounded(lastModelBySession, sessionID, sanitizeV2Model(event.data?.model));
     else if (event?.type === "session.deleted") lastModelBySession.delete(sessionID);
     const fallbackModel = lastModelBySession.get(sessionID) || resolveModelFromCallback(resolveSessionModel, sessionID);
-    const completed = normalizeCompletion(event, childLineage(event), fallbackModel);
+    const completed = normalizeCompletion(event, childLineage(event), fallbackModel, harness?.observe(event));
     if (completed && !completed.failedStep) {
       return handleEvent({ event: completed }, {
         ...context, observedRouting: completed.observedRouting,

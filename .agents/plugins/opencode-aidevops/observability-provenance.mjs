@@ -32,7 +32,9 @@ export function requestProvenance(msg, routing, pricing, runtime = {}) {
     runtime_name: "opencode",
     runtime_version: stringOrNull(runtime.runtimeVersion || process.env.OPENCODE_VERSION),
     adapter_version: stringOrNull(runtime.adapterVersion),
-    policy_fingerprint: null,
+    policy_fingerprint: runtime.adapterVersion?.startsWith("opencode-v2@") &&
+      typeof msg?.policyFingerprint === "string" && /^v2i1:[a-f0-9]{64}:(?:[a-f0-9]{64}|-)$/.test(msg.policyFingerprint)
+      ? msg.policyFingerprint : null,
     billing_mode: null,
     cost_source: "local_estimate",
     pricing_quality: pricing?.quality || "unknown",
