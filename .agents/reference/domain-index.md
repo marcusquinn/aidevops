@@ -12,6 +12,7 @@ This index describes what is catalogued, not what is usable now. Query `scripts/
 Before implementation, read only the matching guides. Use the table below for other intents and related tools.
 
 - Images/thumbnails: `content/production-image.md`. Video/animation: `content/production-video.md` + `tools/video/video-prompt-design.md`. Audio/voice: `content/production-audio.md` + `tools/voice/speech-to-speech.md`.
+- For code-rendered films, use `tools/video/motion-design.md` to select the engine instead of video generation prompts.
 - UGC/ads/social: `content.md` → `content/story.md` → relevant `content/production-*.md`. SEO/blog: `seo/` + `content/distribution-*.md`. WordPress: `tools/wordpress/wp-dev.md`.
 - UI/layout/CSS: `tools/design/design-md.md`, `workflows/ui-verification.md`, `tools/ui/frontend-debugging.md`; add Playwright emulation only for an explicit or risk-justified browser matrix. Accessibility: `tools/accessibility/accessibility-audit.md`.
 - Design system/brand/style: under `tools/design/` read `design-md.md`, `design-inspiration.md`, `ui-ux-inspiration.md`, `ui-ux-catalogue.toon` and `brand-identity.md`.
@@ -41,9 +42,11 @@ Before implementation, read only the matching guides. Use the table below for ot
 | Product (shared) | product, onboarding, monetisation, growth, analytics, UX | `product/validation.md`, `product/onboarding.md`, `product/monetisation.md`, `product/growth.md`, `product/ui-design.md`, `tools/design/design-md.md`, `product/analytics.md` |
 | Product analytics | PostHog, PostHog MCP, product analytics, feature flags, experiments, funnels, session replay, HogQL | `services/analytics/posthog.md`, `product/analytics.md` |
 | App Stack | app stack, starter, static site, monorepo, desktop framework, Electron, Tauri, GPUI, workspace model, metadata-driven app | `tools/app-stack.md`, `tools/app-stack/decision-matrix.md` |
+| Blood programming | Anomaly Blood, Blood language, Blood compiler, code in Blood, package.blood, workspace.blood, .blood source | `tools/runtime/blood.md` — programming context only |
 | Browser/Mobile | browser, Playwright, screenshot, mobile, app, extension, Swift, SwiftUI, Xcode, iOS, macOS, simulator preview, serve-sim | `tools/browser/browser-automation.md`, `tools/browser/browser-qa.md`, `tools/browser/browser-use.md`, `tools/browser/chromium-debug-use.md`, `tools/browser/skyvern.md`, `tools/mobile/app-dev.md`, `tools/mobile/app-dev-swift.md`, `tools/mobile/swift-xcode-agent-workflow.md`, `tools/mobile/app-store-connect.md`, `tools/mobile/serve-sim.md`, `tools/browser/extension-dev.md` |
 | Content | blog, article, script, social, X/Twitter, xurl, newsletter, multi-channel content | `content.md`, `content/social-xurl.md` |
 | Video | video, editing, DaVinci Resolve, timeline, grading, compositing, footage, motion design, launch film, kinetic type | `video.md`, `workflows/creative-production.md`, `tools/video/davinci-resolve.md`, `tools/video/motion-design.md` |
+| Code-driven film | Bloodshot film, Bloodshot render, BloodGrip, procedural film in Blood | `tools/video/bloodshot.md` |
 | Audio/Music/Voice | audio, music, Ableton, MIDI, stems, mixing, mastering, voice | `audio.md`, `workflows/creative-production.md`, `tools/audio/ableton.md`, `tools/voice/speech-to-speech.md`, `tools/voice/transcription.md` |
 | Public Relations | PR, public relations, press, journalist, media list, pitch, newsjacking, coverage tracking, reactive comment, newsworthiness | `pr.md`, `public-relations/getting-started.md` |
 | Design | UI, UX, brand, visual, inspiration, design system, distinctive UI, anti-slop, Hallmark, Impeccable, Taste Skill, design audit, redesign, brand concept board, image-to-code, mobile journey, typography, font pairing, Fontjoy, free fonts, font licence, self-host fonts, Affinity Studio, Affinity artwork, logo, icon, brand assets | `tools/design/design-md.md`, `tools/design/distinctive-ui.md`, `tools/design/font-pairing.md`, `tools/design/ui-ux-inspiration.md`, `tools/design/ui-ux-catalogue.toon`, `tools/design/brand-identity.md`, `tools/design/brand-concepts.md`, `tools/design/visual-concepts.md`, `tools/design/affinity.md` |
@@ -85,6 +88,7 @@ Before implementation, read only the matching guides. Use the table below for ot
 | Disposable Docker resources | Docker test stacks, disposable containers, scripts that start containers, docker run, docker compose up, docker network create, docker volume create | `tools/containers/disposable-resources.md` |
 | Accessibility | accessibility, WCAG, a11y, contrast, screen reader | `tools/accessibility/accessibility-audit.md` |
 | OpenAPI exploration | OpenAPI, API spec, endpoint search, schema discovery | `tools/context/openapi-search.md` |
+| HTTP collections | Transfuse HTTP client, Transfuse MCP, Postman collection import, Bruno collection import | `tools/api/transfuse.md` — optional client, no automatic sends |
 | Local models | local model, llama.cpp, GGUF, Hugging Face, offline | `tools/local-models/local-models.md`, `tools/local-models/huggingface.md`, `scripts/local-model-helper.sh` |
 | Bundles | bundle, preset, project profile, model routing override | `bundles/*.json`, `scripts/bundle-helper.sh`, `tools/context/model-routing.md` |
 | Agent routing | agent, specialist, route, dispatch, primary agent | `reference/agent-routing.md` |

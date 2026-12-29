@@ -550,6 +550,7 @@ maintenance rules live in [DESIGN.md](DESIGN.md#readme-hero-counts).
 | Area | What aidevops provides |
 |---|---|
 | **Software delivery** | Planning, implementation, reviews, testing, accessibility, APIs, databases, mobile, extensions, CI, releases, and maintenance through linked worktrees and evidence gates |
+| **Blood ecosystem** | On-demand guidance for [Blood projects and pinned compilers](.agents/tools/runtime/blood.md), [Bloodshot films and BloodGrip camera moves](.agents/tools/video/bloodshot.md), and [Transfuse HTTP collections](.agents/tools/api/transfuse.md). No automatic installs or MCP registration. |
 | **Autonomous operations** | Pulse supervision, issue-scoped workers, missions, routines, scheduling, cross-session messaging, diagnostics, recovery, and budget-aware concurrency |
 | **Knowledge and continuity** | Repository-owned tasks, plans, decisions, evidence, cross-session memory, knowledge ingestion, search, and compaction checkpoints |
 | **Security and protected data** | Secret hygiene, prompt-injection defence, source-read approvals, supply-chain checks, operation verification, Vault, and audit trails |

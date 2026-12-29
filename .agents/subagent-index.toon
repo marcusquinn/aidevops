@@ -76,7 +76,7 @@ tools/ai-assistants/,tools/ai-assistants subagents,agno|antigravity|buzz-team-in
 tools/ai-generation/,tools/ai-generation subagents,comfy-cli
 tools/ai-orchestration/,tools/ai-orchestration subagents,autogen|crewai|langflow|openprose|overview|packaging
 tools/animation/,tools/animation subagents,animejs
-tools/api/,tools/api subagents,better-auth|cloudflare-cf-cli|cloudflare-mcp|drizzle|hono|vercel-ai-sdk
+tools/api/,tools/api subagents,better-auth|cloudflare-cf-cli|cloudflare-mcp|drizzle|hono|transfuse|vercel-ai-sdk
 tools/,tools subagents,app-stack
 tools/app-stack/,tools/app-stack subagents,api-service-contracts|data-history-relationships|data-protection-sync-scale|database-foundation|decision-matrix|desktop-frameworks|electron-desktop|encrypted-collaboration|identity-security-lifecycle|metadata-architecture|migration-layout|monorepo-app-stack|operations-jobs-scheduling|platform-kernel|public-site-surfaces|rbac-permissions|standard-objects|static-site-starter|ux-shell-patterns|workflow-architecture|workspace-model
 tools/audio/,tools/audio subagents,ableton
@@ -127,7 +127,7 @@ tools/productivity/,tools/productivity subagents,apple-reminders|calendar|contac
 tools/research/,tools/research subagents,linkup
 tools/research/providers/,tools/research/providers subagents,crft-lookup|openexplorer|unbuilt|wappalyzer
 tools/research/,tools/research subagents,tech-stack-lookup|web-search-apis
-tools/runtime/,tools/runtime subagents,node-server-admin|php-server-admin
+tools/runtime/,tools/runtime subagents,blood|node-server-admin|php-server-admin
 tools/security/,tools/security subagents,cdn-origin-ip|cert-watch|content-provenance|ip-reputation|local-permissions-check|macos-account-keychain-recovery|opsec|privacy-filter|prompt-injection-defender|security-analysis|security-audit|security-deps|security-history|security-review|security-scan|shannon|tamper-evident-audit|tirith|tls-trust
 tools/terminal/,tools/terminal subagents,optimise-cpu|optimise-linux-indexing-backups|optimise-macos-indexing-backups|optimise-windows-indexing-backups|remote-sessions|terminal-optimization|terminal-title
 tools/,tools subagents,testing-setup
@@ -136,7 +136,7 @@ tools/ui/nothing-design-skill/,tools/ui/nothing-design-skill subagents,01-philos
 tools/ui/nothing-design-skill/tokens/,tools/ui/nothing-design-skill/tokens subagents,01-typography|02-color|03-spacing|04-motion|05-iconography|06-dot-matrix
 tools/ui/,tools/ui subagents,react-context|react-doctor|react-email|shadcn|tailwind-css|ui-skills|wxt
 tools/verification/,tools/verification subagents,parallel-verify
-tools/video/,tools/video subagents,create-onboarding-video|davinci-resolve|motion-design
+tools/video/,tools/video subagents,bloodshot|create-onboarding-video|davinci-resolve|motion-design
 tools/video/remotion/,tools/video/remotion subagents,remotion-3d|remotion-audio-visualization|remotion-audio|remotion-calculate-metadata|remotion-captions|remotion-compositions|remotion-connected-compositions|remotion-create|remotion-cropping|remotion-display-captions|remotion-docs|remotion-effects|remotion-embedding-videos|remotion-ffmpeg|remotion-get-audio-duration|remotion-get-video-dimensions|remotion-get-video-duration|remotion-gifs|remotion-google-fonts|remotion-html-in-canvas|remotion-images|remotion-import-srt-captions|remotion-inline-effects|remotion-interactivity|remotion-light-leaks|remotion-local-fonts|remotion-lottie|remotion-maps-cesium-architecture|remotion-maps-cesium-data-sources|remotion-maps-cesium-troubleshooting|remotion-maps-cesium|remotion-maps-mapbox-render-stability|remotion-maps-mapbox|remotion-maps-maplibre-render-stability|remotion-maps-maplibre|remotion-maps-maptiler-architecture|remotion-maps-maptiler-data-sources|remotion-maps-maptiler-geo-prep|remotion-maps-maptiler-render-stability|remotion-maps-maptiler|remotion-maps-static-map|remotion-maps|remotion-markup|remotion-measuring-dom-nodes|remotion-measuring-text|remotion-motion-blur|remotion-multi-scene-video|remotion-multimedia|remotion-parameters|remotion-render|remotion-saas-framework|remotion-saas-player|remotion-saas-rendering|remotion-saas|remotion-sequencing|remotion-sfx|remotion-silence-detection|remotion-studio|remotion-tailwind|remotion-text-highlights|remotion-timing-props|remotion-timing|remotion-transcribe-captions|remotion-transitions|remotion-transparent-videos|remotion-upgrade|remotion-video-editing|remotion-video-layout|remotion-voiceover|remotion
 tools/video/,tools/video subagents,talking-head-reel|video-editor|video-prompt-design|video-use-runtime|yt-dlp
 tools/vision/,tools/vision subagents,create-screenshots|image-editing|image-generation|image-understanding|overview
