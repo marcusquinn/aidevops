@@ -81,7 +81,8 @@ const script = source.split('\n').map(line => line.startsWith('            ') ? 
 const run = new (Object.getPrototypeOf(async function () {}).constructor)('context', 'github', 'core', script);
 const signed = 'Report\n\n<!-- aidevops:origin:interactive -->\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v3.39.0 plugin for [OpenCode](https://opencode.ai)';
 
-async function scenario(name, {repo = 'aidevops', body = '', permission = 'read', labelError = false}, expectLabel, expectOrigin = null) {
+async function scenario(name, {repo = 'aidevops', body = '', permission = 'read', labelError = false,
+  creators, corrected = []}, expectLabel, expectOrigin = null) {
   process.env.AIDEVOPS_REPOSITORY = 'owner/aidevops';
   const labels = [];
   const comments = [];
@@ -89,13 +90,30 @@ async function scenario(name, {repo = 'aidevops', body = '', permission = 'read'
     action: 'opened', issue: {number: 7, user: {login: 'author', type: 'User'},
       author_association: 'NONE', labels: [], body}
   }};
+  if (creators) {
+    const path = require('node:path');
+    const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'creator-event-'));
+    const event = path.join(root, 'opened.json');
+    try {
+      fs.writeFileSync(event, JSON.stringify(context.payload));
+      const reader = path.resolve(path.dirname(process.argv[2]), '../../.agents/scripts/issue-creator-labels.mjs');
+      const output = require('node:child_process').execFileSync(process.execPath, [reader, '--opened'],
+        {env: {...process.env, GITHUB_EVENT_PATH: event}, encoding: 'utf8'});
+      const fields = Object.fromEntries(output.trim().split('\n').map(line => line.split('=')));
+      process.env.CREATOR_LABELS = fields.labels;
+      process.env.CREATOR_KNOWN = fields.known;
+    } finally { fs.rmSync(root, {recursive: true, force: true}); }
+  }
   const github = {request: async () => ({data: {permission}}), rest: {issues: {
+    getLabel: async () => ({}),
+    listLabelsOnIssue: async () => ({data: corrected.map(name => ({name}))}),
     addLabels: async request => {
       if (labelError && request.labels.includes('not-posted-with-aidevops')) throw new Error('quota');
       labels.push(...request.labels);
     },
     createComment: async request => comments.push(request.body), removeLabel: async () => {}}}};
   await run(context, github, {warning: () => {}, error: () => {}});
+  if (creators) require('node:assert/strict').deepEqual(labels.filter(l => l.startsWith('creator-')), creators, name);
   const labelled = labels.includes('not-posted-with-aidevops');
   const asked = comments.some(body => body.includes('Please post issues with aidevops'));
   const trusted = permission === 'write';
@@ -115,6 +133,13 @@ async function scenario(name, {repo = 'aidevops', body = '', permission = 'read'
   await scenario('downstream repository', {repo: 'other', body: 'Plain web report'}, false);
   await scenario('trusted author', {body: 'Plain web report', permission: 'write'}, false);
   await scenario('label failure keeps trust labels and request', {body: 'Plain web report', labelError: true}, true);
+  await scenario('external declarations cannot provision arbitrary models', {
+    body: 'Reporter harness: Codex CLI\nReporter model: arbitrary', creators: ['creator-harness:codex']}, true);
+  await scenario('examples are not reporter declarations', {
+    body: '  ~~~text\nReporter harness: Cursor\n  ~~~\nReporter model: bad,auto-dispatch', creators: []}, true);
+  await scenario('late maintainer attribution wins', {
+    body: signed + ' v2.6.7 with gpt-6.3-astra', permission: 'write',
+    corrected: ['creator-model:local'], creators: ['creator-harness:opencode-v2']}, false);
   console.log('PASS unsigned framework issues are labelled and asked to use /log-issue-aidevops');
 })().catch(error => { console.error(error); process.exitCode = 1; });
 NODE
