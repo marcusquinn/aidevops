@@ -10,6 +10,7 @@ import { join } from "node:path";
 import * as store from "./session-bus-store.mjs";
 import { keepaliveActive, readKeepalive } from "./session-bus-keepalive.mjs";
 import { reconcileBackgroundShells, statusFromType } from "./session-bus-events.mjs";
+import { archiveFlag } from "./session-bus-archive.mjs";
 import {
   VERIFIED_STATUSES,
   consumeReloadHandoff,
@@ -95,6 +96,7 @@ function applySnapshot(state, info, snapshot, defaultDir) {
 function applyRestoredState(bus, info, snapshot, status) {
   bus.tree.remember(info);
   const state = bus.state(info.id);
+  state.archived = archiveFlag(info, true) ?? snapshot?.archived ?? false;
   if (snapshot) {
     applySnapshot(state, info, snapshot, bus.directory);
   } else {

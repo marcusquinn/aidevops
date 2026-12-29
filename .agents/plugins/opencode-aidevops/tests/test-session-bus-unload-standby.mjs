@@ -85,6 +85,41 @@ function makeServeHooks(ctx, directory, options = {}) {
 
 const v2Event = (type, data) => ({ event: { type, data } });
 
+test("archive withdraws idle roots, not active work, and unarchive restores parked presence", async () => {
+  let clock = Date.now();
+  const id = "ses_archive_abc123";
+  const info = { id, title: "Archived project", time: { created: clock } };
+  const ctx = fakeCtx({ [id]: info });
+  const project = makeServeHooks(ctx, "a", { now: () => clock });
+  const peer = makeServeHooks(ctx, "b", { now: () => clock });
+  const event = (type, extra) => project.handleEvent(v2Event(type, { sessionID: id, ...extra }));
+  const visible = () => store.readPresence(root).some((row) => row.session_id === id);
+  await event("session.created", { info });
+  await event("session.execution.started");
+  info.time.archived = clock;
+  await event("session.updated", { info });
+  assert.ok(visible());
+  await event("session.shell.started", { shellID: "work" });
+  await event("session.execution.succeeded");
+  assert.ok(visible());
+  await event("session.shell.ended", { shellID: "work" });
+  project.bus.republish("a");
+  assert.ok(!visible());
+  await event("session.execution.started");
+  assert.ok(visible());
+  await event("session.execution.succeeded");
+  await event("session.updated", { info });
+  project.dispose({ handoff: true });
+  assert.ok(!visible());
+  delete info.time.archived;
+  await peer.bus.tick();
+  assert.ok(visible());
+  clock += 61_000;
+  info.time.archived = clock;
+  await peer.bus.tick();
+  assert.ok(!visible());
+});
+
 function busTool(hooks) {
   const tools = {};
   const toolDef = (spec) => spec;

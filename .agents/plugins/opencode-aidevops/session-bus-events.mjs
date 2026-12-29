@@ -73,6 +73,8 @@ export function newSessionState(sessionID, directory, now) {
     title: "",
     directory,
     status: "unknown",
+    archived: false,
+    archiveRevision: 0,
     backgroundShells: new Map(),
     backgroundShellSeq: 0,
     task: "",
@@ -142,6 +144,11 @@ export function backgroundJobCount(state) {
   return state?.backgroundShells instanceof Map ? state.backgroundShells.size : 0;
 }
 
+export function archivedIdle(state) {
+  if (!state.archived || state.status !== "idle") return false;
+  return !state.wakePending && !state.tool && !backgroundJobCount(state);
+}
+
 function updateBackgroundShell(state, type, props, now, startTokenFn = processStartToken) {
   if (!(state.backgroundShells instanceof Map)) state.backgroundShells = new Map();
   const before = state.backgroundShells.size;
@@ -174,6 +181,7 @@ function updateBackgroundShell(state, type, props, now, startTokenFn = processSt
 export function applyEvent(state, type, props, now) {
   const isSessionInfo = isSessionInfoEvent(type);
   let urgent = isSessionInfo && updateWrittenTitle(state);
+  state.archiveRevision++;
   if (isStatusEvent(type)) urgent = setStatus(state, STATUS_FROM_EVENT[type](props)) || urgent;
   if (isShellEvent(type)) urgent = updateBackgroundShell(state, type, props, now) || urgent;
   // A new session is idle until a status event says otherwise.
@@ -185,6 +193,8 @@ export function applyEvent(state, type, props, now) {
 
 /** Record a user turn's agent and model, so a wake can reuse them. */
 export function rememberTurn(state, input, now) {
+  state.archived = false;
+  state.archiveRevision++;
   if (typeof input.agent === "string" && input.agent) state.agent = input.agent;
   if (input.model?.providerID && input.model?.modelID) {
     state.model = { providerID: input.model.providerID, modelID: input.model.modelID };

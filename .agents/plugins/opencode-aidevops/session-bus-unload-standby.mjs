@@ -11,6 +11,7 @@
 // - Reclaims parked sessions on project reload without a 60s TTL expiry.
 
 import * as store from "./session-bus-store.mjs";
+import { archivedIdle } from "./session-bus-events.mjs";
 
 export const ACTIVE_SERVE_BUSES_SYMBOL = Symbol.for("aidevops.sessionBus.activeServeBuses.v1");
 export const STANDBY_SESSIONS_SYMBOL = Symbol.for("aidevops.sessionBus.unloadStandby.v1");
@@ -99,8 +100,11 @@ function parkOneSession(bus, sessionID, state, context) {
   };
   snapshot.handle = presenceRecord.handle;
   try {
-    store.writePresence(bus.root, presenceRecord);
-    store.writeRecentSession(bus.root, presenceRecord);
+    if (archivedIdle(snapshot)) store.removePresence(bus.root, sessionID);
+    else {
+      store.writePresence(bus.root, presenceRecord);
+      store.writeRecentSession(bus.root, presenceRecord);
+    }
   } catch {
     return null;
   }

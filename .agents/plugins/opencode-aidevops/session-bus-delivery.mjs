@@ -13,7 +13,7 @@ import * as store from "./session-bus-store.mjs";
 import { chatWakeEnabled } from "./session-bus-chat-trust.mjs";
 import { isKeepaliveMessage, keepaliveActive, readKeepalive, settleKeepalive } from "./session-bus-keepalive.mjs";
 import { canPrompt, liveStatuses, promptSession, showToast, warn } from "./session-bus-client.mjs";
-import { setStatus, statusFromType } from "./session-bus-events.mjs";
+import { archivedIdle, setStatus, statusFromType } from "./session-bus-events.mjs";
 import { pollStandbyInboxes } from "./session-bus-unload-poll.mjs";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -62,7 +62,7 @@ function canWake(bus, state, pending, now, chatWake) {
   // #aidevops:trust-boundary t18898: a turn the chat app did not start has no channel to answer in.
   // t18905: a worker is never woken; its idle means the dispatched run is over.
   if (bus.remote || bus.wakeable === false) return false;
-  if (state.status !== "idle" || now < state.wakeRetryAt) return false;
+  if (state.status !== "idle" || archivedIdle(state) || now < state.wakeRetryAt) return false;
   return pending.some(eligibleEntry(chatWake)) && hasWakeBudget(state, now) && canPrompt(bus.client);
 }
 
@@ -190,6 +190,7 @@ async function refreshUnknownStatus(bus, sessionID, state, live) {
 }
 
 async function pollSession(bus, sessionID, state, live) {
+  if (archivedIdle(state)) return;
   const pending = bus.unreserved(store.pendingMessages(bus.root, sessionID));
   if (pending.length === 0) return;
   void bus.toasts.announce(state.handle, pending);
