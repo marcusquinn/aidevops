@@ -5,22 +5,11 @@
 import json
 from collections import Counter, defaultdict
 
-from harness_cache_turns import request_groups
+from harness_cache_turns import cache_timing, request_groups
 
 LARGE_INPUT = 50_000
 SEGMENTS = ("baseline", "system", "tools", "variant", "history", "shrink", "append", "unchanged")
 HEADER_STATES = ("same", "changed", "absent", "added", "removed")
-
-
-def cache_timing(compacted, gap):
-    if compacted is True:
-        return "post_compaction"
-    # JSON booleans are not measurements, even though bool subclasses int.
-    if compacted is not False or isinstance(gap, bool):
-        return "unknown"
-    if not isinstance(gap, int) or gap < 0:
-        return "unknown"
-    return "under_60s" if gap < 60_000 else "longer"
 
 
 def cache_groups(raw):

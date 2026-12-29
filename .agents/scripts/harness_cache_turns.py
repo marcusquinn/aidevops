@@ -10,6 +10,17 @@ GAPS = ("under_60s", "1_to_5m", "5_to_30m", "30m_plus")
 STAGES = ("observed_compaction", "second_request", "third_request")
 
 
+def cache_timing(compacted, gap):
+    if compacted is True:
+        return "post_compaction"
+    # JSON booleans are not measurements, even though bool subclasses int.
+    if compacted is not False or isinstance(gap, bool):
+        return "unknown"
+    if not isinstance(gap, int) or gap < 0:
+        return "unknown"
+    return "under_60s" if gap < 60_000 else "longer"
+
+
 def checkpoint_stage(prior, compactions, stamp):
     if not prior:
         return None
@@ -18,6 +29,22 @@ def checkpoint_stage(prior, compactions, stamp):
     if prior.stage is not None and prior.stage + 1 < len(STAGES):
         return prior.stage + 1
     return None
+
+
+def add_turn_groups(group, prior, current):
+    group["turn"] = {"stop": "after_stop", "tool-calls": "after_tool"}.get(prior.finish, "other")
+    group["adapter"] = "same" if current.version == prior.version else "changed"
+    if current.model and prior.model:
+        group["model"] = "same" if current.model == prior.model else "changed"
+    if current.day is not None and prior.day is not None:
+        seconds = round((current.day - prior.day) * 86400, 3)
+        group["completion_gap"] = GAPS[bisect_right((60, 300, 1800), seconds)]
+    if prior.finish == "stop":
+        group["followup_adapter"] = group["adapter"]
+        if "client" in group:
+            group["followup_client"] = group["client"]
+        if "completion_gap" in group:
+            group["followup_gap"] = group["completion_gap"]
 
 
 def request_groups(row, previous, compactions, total, clients=None):
@@ -36,22 +63,10 @@ def request_groups(row, previous, compactions, total, clients=None):
     if not prior:
         return {**group, "turn": "first_in_window"}
 
-    group["turn"] = {"stop": "after_stop", "tool-calls": "after_tool"}.get(prior.finish, "other")
-    group["adapter"] = "same" if version == prior.version else "changed"
-    if model and prior.model:
-        group["model"] = "same" if model == prior.model else "changed"
+    add_turn_groups(group, prior, previous[session])
     if stage is not None:
         group["checkpoint"] = STAGES[stage]
     if stage != 0 and prior.finish == "stop" and group.get("model") == "same":
         # Upper bound only: shared token count does not prove byte equality.
         total["followup_overlap_not_read"] += max(0, min(prior.tokens, tokens) - read)
-    if day is not None and prior.day is not None:
-        seconds = round((day - prior.day) * 86400, 3)
-        group["completion_gap"] = GAPS[bisect_right((60, 300, 1800), seconds)]
-    if prior.finish == "stop":
-        group["followup_adapter"] = group["adapter"]
-        if clients:
-            group["followup_client"] = group["client"]
-        if "completion_gap" in group:
-            group["followup_gap"] = group["completion_gap"]
     return group
