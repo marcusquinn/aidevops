@@ -7,7 +7,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { requestProvenance, runtimeProvenance } from "../observability-provenance.mjs";
-import { createHarnessMonitor, createPrimaryRefresh, harnessFingerprint } from "../v2-harness.mjs";
+import { createPrimaryRefresh, harnessFingerprint } from "../v2-harness.mjs";
+import { createHarnessMonitor } from "../v2-harness-monitor.mjs";
 import { createV2CompletionNormalizer } from "../v2-events.mjs";
 import { sourceStatus } from "../../../scripts/opencode-harness-status.mjs";
 

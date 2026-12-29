@@ -13,7 +13,8 @@ import { createOutputSandboxReader, createOutputSandboxRecorder } from "./bounde
 import { compactingHook } from "./compaction.mjs";
 import { createCompactionAutoContinueGuard } from "./compaction-lifecycle.mjs";
 import { createV2CompactionReplay } from "./compaction-replay-v2.mjs";
-import { createHarnessMonitor, createPrimaryRefresh } from "./v2-harness.mjs";
+import { createPrimaryRefresh } from "./v2-harness.mjs";
+import { createHarnessMonitor } from "./v2-harness-monitor.mjs";
 import { compactV2Reminders } from "./v2-instruction-reminders.mjs";
 import { INTENT_FIELD } from "./intent-tracing.mjs";
 import { loadModelRouting } from "./model-routing.mjs";
