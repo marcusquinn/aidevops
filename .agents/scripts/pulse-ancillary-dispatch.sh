@@ -223,7 +223,7 @@ _triage_mark_security_hold() {
 		--description "Requires security review — suspicious AI request" --force \
 		>/dev/null 2>&1 || true
 	gh label create "$_PAD_REVIEW_HOLD_LABEL" --repo "$repo_slug" --color "E4007C" \
-		--description "Opt-out: block issue auto-dispatch or PR auto-merge for maintainer review" --force \
+		--description "Opt-out: pause issue dispatch or PR Pulse passes (merge, review, CI) for maintainer review" --force \
 		>/dev/null 2>&1 || true
 	if ! gh issue edit "$issue_num" --repo "$repo_slug" \
 		--add-label "security-review" --add-label "$_PAD_REVIEW_HOLD_LABEL" \
