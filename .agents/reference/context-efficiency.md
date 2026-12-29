@@ -143,10 +143,20 @@ requests once per session/message pair. `hit_pct` divides cache reads by all
 input tokens (reads + writes + fresh input). `any_hit` counts requests with
 any reuse: even 18,304 cached tokens in a 200K prompt count as one hit.
 
-`--cache-session` filters only the cache section, by exact ID, without printing
-it. For Desktop versus TUI, compare sessions you used exclusively in each;
-the shared service cannot identify the submitting client from a step receipt.
-Match model, context size and gap, not just client. `by` groups **all** inputs:
+`--cache-session` filters the cache and optional compaction sections by exact
+ID without printing it. The shared service does not identify the submitting
+client in a step receipt. Label only sessions used exclusively in one client:
+
+```bash
+~/.aidevops/agents/scripts/observability-helper.sh efficiency --days 7 --cache-compactions \
+  --cache-client "desktop:$DESKTOP_SESSION" --cache-client "tui:$TUI_SESSION" |
+  jq '{reuse: .openai_cache.models[].by.followup_client, generation: .openai_compactions.models}'
+```
+
+Repeat `--cache-client` for additional sessions. Labels apply only to this
+report, never propagate to children, and do not filter totals. Mixed and
+unknown sessions should be left `unlabelled`. Match model, context size and
+gap, not just client. `by` groups inputs as follows:
 
 - `turn.after_stop` approximates a follow-up, `after_tool` a continuing loop.
   `first_in_window` need not be a new session. Boundaries use the preceding
@@ -156,10 +166,26 @@ Match model, context size and gap, not just client. `by` groups **all** inputs:
   compare versions and model IDs. `population` separates known children and
   headless roots; unclassified roots are not necessarily interactive.
 - `checkpoint.observed_compaction` uses independent compaction-end events,
-  even when the in-memory monitor was reset. Missing events are inconclusive.
+  even when the in-memory monitor was reset. `second_request` and
+  `third_request` track recovery until the next observed boundary. Each
+  `uncached_share_pct` is relative to that model's **total** fresh input.
+  Missing events, a model switch or a reporting-window boundary can obscure
+  the recovery sequence.
+- `followup_gap` and `followup_adapter` include only requests after a stop.
+  `client` and `followup_client` appear when explicit labels are supplied.
+  An adapter change and a long pause can overlap; neither proves eviction.
 - `followup_overlap_not_read` bounds possible reuse on same-model follow-ups
   without observed compaction: the smaller of the two prompt sizes less
   reads, floored at zero. This is **not** measured waste or billable savings.
+
+`--cache-compactions` separately reads completed OpenAI compaction counters
+from the active managed V2 database, by creation time and generating model.
+`openai_compactions` reports input, cache, output and reasoning tokens, not
+money. Only `requests` with complete counts contribute to `hit_pct`; check
+`completed` and `missing_usage`. This is not a transcript export. Archived
+sessions and unused background summaries not recorded by the host are absent.
+Don't add these counters to ordinary request totals or assume one summary
+per observed transition. Either database can be unavailable independently.
 
 `large_by` describes requests with at least 50,000 fresh input tokens.
 Each breakdown covers the same requests; don't add across breakdowns.
@@ -203,8 +229,31 @@ Visible additions leave an unchanged replay byte-stable. The existing private
 session store holds a random boundary key; changing the selected input changes
 the delimiter. Existing sessions can see a transition on upgrade. Failed key
 migration retries on the next access and then at most once per 30 seconds;
-reloads before persistence can change the delimiter again. Same-process
-reloads retain bounded version-only pins, not stale rules or tool definitions.
+reloads before persistence can change the delimiter again. A new checkpoint
+ID alone no longer changes the delimiter. Later headings keep the nonce,
+ordinal and precise UTC time, repeating the date only when needed. The full
+heading still counts against the selection budget. A same-location reload
+can reuse the same host version's weakly held media class, not media instances.
+Unchanged setup files no longer create temporary watcher events. A real bundle
+swap still updates the immutable targets; rules and tool definitions stay live.
+
+**Native versus summary:** OpenCode 2.6.7 accepts both modes in isolated
+configuration. Native OpenAI compaction replaces older conversation with an
+opaque provider/model-bound item, retains recent user messages, and skips
+background summaries. The plugin cannot safely insert verbatim history into
+that opaque item. The summary path supports replay and switching providers.
+Keep summary mode for continuity-sensitive work. To compare using only
+synthetic input, run each command from a separate clean directory with no
+existing inline override, use the same model, and compact a new session:
+
+```bash
+OPENCODE_CONFIG_CONTENT='{"providers":{"openai":{"models":{"gpt-6.3-astra":{"settings":{"compaction":{"type":"summary"}}}}}}}' opencode2 --standalone
+OPENCODE_CONFIG_CONTENT='{"providers":{"openai":{"models":{"gpt-6.3-astra":{"settings":{"compaction":{"type":"native"}}}}}}}' opencode2 --standalone
+```
+
+Compare retained instructions and attachment access as well as total provider
+usage and time. These trials consume quota. Configuration acceptance does not
+establish provider support or savings. Do not switch a live shared session.
 
 For a [native warming](https://opencode.ai/docs/warming/) trial on OpenCode
 2.6.6, use a **new** private run with no existing inline config override:

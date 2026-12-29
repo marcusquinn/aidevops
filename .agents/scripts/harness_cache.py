@@ -80,6 +80,8 @@ def model_report(total, groups, all_groups):
     by = defaultdict(dict)
     for (field, value), counts in all_groups.items():
         by[field][value] = {**counts, "hit_pct": hit_rate(counts)}
+        if field == "checkpoint" and total["uncached_input"]:
+            by[field][value]["uncached_share_pct"] = round(100 * counts["uncached_input"] / total["uncached_input"], 2)
     breakdown: defaultdict[str, dict[str, Counter[str]]] = defaultdict(dict)
     for (field, value), counts in sorted(groups.items(), key=lambda item: -item[1]["uncached_input"]):
         if field != "read_tokens" or len(breakdown[field]) < 5:
@@ -91,7 +93,7 @@ def model_report(total, groups, all_groups):
     }
 
 
-def openai_cache(db, since, session_id=None):
+def openai_cache(db, since, session_id=None, clients=None):
     compactions = defaultdict(list)
     for session, stamp in db.execute("""
         SELECT session_id, occurred_at FROM runtime_events WHERE occurred_at >= ?
@@ -109,7 +111,7 @@ def openai_cache(db, since, session_id=None):
         total = totals[model]
         counts = dict(requests=1, cache_read=read, uncached_input=fresh, cache_write=write, any_hit=int(read > 0))
         total.update(counts)
-        boundaries = request_groups(row, previous, compactions.get(session, ()), total)
+        boundaries = request_groups(row, previous, compactions.get(session, ()), total, clients)
         for boundary in boundaries.items():
             all_groups[model][boundary].update(counts)
         if fresh < LARGE_INPUT:
@@ -121,3 +123,38 @@ def openai_cache(db, since, session_id=None):
 
     models = {model: model_report(total, groups[model], all_groups[model]) for model, total in totals.items()}
     return {"large_input_min": LARGE_INPUT, "session_filtered": session_id is not None, "models": models}
+
+
+def openai_compactions(db, since_ms, session_id=None, clients=None):
+    """Separate host counters, never added to primary receipts or treated as a bill."""
+    rows = db.execute("""
+        SELECT session_id, json_extract(data, '$.model.id'), json_extract(data, '$.tokens.input'),
+               json_extract(data, '$.tokens.cache.read'), json_extract(data, '$.tokens.cache.write'),
+               json_extract(data, '$.tokens.output'), json_extract(data, '$.tokens.reasoning')
+        FROM session_message
+        WHERE time_created >= ? AND type = 'compaction' AND (? IS NULL OR session_id = ?)
+          AND CASE WHEN json_valid(data) THEN json_extract(data, '$.status') = 'completed'
+                   AND json_extract(data, '$.model.providerID') = 'openai' END
+    """, (since_ms, session_id, session_id))
+    totals: defaultdict[str, Counter[str]] = defaultdict(Counter)
+    labelled = defaultdict(lambda: defaultdict(Counter))
+    for session, model, *usage in rows:
+        model = model if isinstance(model, str) and model else "unknown"
+        counts = {"completed": 1}
+        if all(type(value) is int and value >= 0 for value in usage):
+            fresh, read, write, output, reasoning = usage
+            counts.update(requests=1, uncached_input=fresh, cache_read=read, cache_write=write,
+                          output=output, reasoning=reasoning)
+        else:
+            counts["missing_usage"] = 1
+        totals[model].update(counts)
+        if clients:
+            labelled[model][clients.get(session, "unlabelled")].update(counts)
+
+    models = {}
+    for model, counts in totals.items():
+        models[model] = {**counts, "hit_pct": hit_rate(counts)}
+        if clients:
+            models[model]["by_client"] = {key: {**usage_counts, "hit_pct": hit_rate(usage_counts)}
+                                          for key, usage_counts in labelled[model].items()}
+    return {"session_filtered": session_id is not None, "models": models}
