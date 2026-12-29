@@ -24,6 +24,13 @@ test("V2 policy evidence observes native appends without rewriting the prefix or
   const text = "The instructions changed:\nprivate edit";
   event.messages.push({ role: "user", content: [{ text }] });
   assert.equal(harnessFingerprint(event, true), first);
+  event.messages.push({ role: "system", content: "Code Mode updated" });
+  assert.equal(harnessFingerprint(event, true), first);
+  for (const notice of [text, "New instructions loaded from:\nInstructions from: example"]) {
+    event.messages.push({ role: "system", content: `Code Mode updated\n\n${notice}` });
+    assert.notEqual(harnessFingerprint(event, true), first);
+    event.messages.pop();
+  }
   event.messages.push({ role: "system", content: [{ text }] });
   assert.notEqual(harnessFingerprint(event, true), first);
   const runtime = { adapterVersion: "opencode-v2@1.0.0" };

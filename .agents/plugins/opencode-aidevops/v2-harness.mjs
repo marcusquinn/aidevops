@@ -46,7 +46,11 @@ function updatesIn(messages) {
     if (message?.role !== "system") continue;
     const parts = Array.isArray(message.content) ? message.content : [{ text: message.content }];
     for (const { text } of parts) {
-      if (typeof text === "string" && /^The instructions (?:from |changed|were removed)/.test(text)) changes.push(text);
+      // The host can combine guide, Code Mode and MCP updates in one notice.
+      // Include the complete native notice once, not just the changed lines.
+      if (typeof text === "string" && /^(?:The instructions (?:from |changed|were removed)|New instructions )/m.test(text)) {
+        changes.push(text);
+      }
     }
   }
   return changes;
