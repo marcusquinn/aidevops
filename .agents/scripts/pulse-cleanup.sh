@@ -1274,11 +1274,9 @@ cleanup_stale_opencode() {
 	# run consumed the full 600s stage timeout every cycle and starved the
 	# stalled-worker, zombie-reap and ledger stages that follow. Bound the
 	# per-cycle budget so the backlog drains incrementally across cycles.
-	local _scratch_budget="${PULSE_SCRATCH_CLEANUP_MAX_SECONDS:-60}"
 	local _scratch_rc=0
-	[[ "$_scratch_budget" =~ ^[0-9]+$ ]] || _scratch_budget=60
 	if [[ -x "${_PULSE_CLEANUP_SCRIPT_DIR}/system-cleanup.sh" ]]; then
-		"${_PULSE_CLEANUP_SCRIPT_DIR}/system-cleanup.sh" --force --max-seconds "$_scratch_budget" >>"${LOGFILE:-/dev/null}" 2>&1 || _scratch_rc=1
+		"${_PULSE_CLEANUP_SCRIPT_DIR}/system-cleanup.sh" --pulse >>"${LOGFILE:-/dev/null}" 2>&1 || _scratch_rc=1
 	fi
 	_pulse_reap_docker_resources || true
 	return "$_scratch_rc"

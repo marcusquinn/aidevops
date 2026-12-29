@@ -9,6 +9,12 @@ set -euo pipefail
 main() {
 	local script_dir=""
 	script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
+	local mode="${1:-}"
+	if [[ "$mode" == --pulse ]]; then
+		shift
+		python3 -EsB "$script_dir/pulse-disk-recovery.py" sweep "$@" || return 1
+		return 0
+	fi
 	bash "$script_dir/task-temp-helper.sh" cleanup "$@" || return 1
 	return 0
 }
