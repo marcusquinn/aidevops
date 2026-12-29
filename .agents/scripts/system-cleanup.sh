@@ -12,8 +12,7 @@ main() {
 	local mode="${1:-}"
 	if [[ "$mode" == --pulse ]]; then
 		shift
-		python3 -EsB "$script_dir/pulse-disk-recovery.py" sweep "$@" || return 1
-		return 0
+		set -- --force --pulse-volume="${1:-}"
 	fi
 	bash "$script_dir/task-temp-helper.sh" cleanup "$@" || return 1
 	return 0

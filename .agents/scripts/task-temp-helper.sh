@@ -8,6 +8,7 @@ command -v python3 >/dev/null 2>&1 || exit 1
 python3 - "$PPID" "$@" <<'PY'
 import argparse
 from collections import deque
+import fcntl
 import json
 import os
 import re
@@ -245,6 +246,40 @@ def reject_mounted_scratch(path, deadline, root):
                 raise ValueError('mounted scratch retained')
 
 
+def pulse_cleanup(args, root):
+    """GH#43823: coalesce preflight and disk recovery in the cleanup process."""
+    safe_root(root)
+    if not root.exists():
+        return
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        identity = os.fstat(fd)
+        if args.pulse_volume and identity.st_dev != os.stat(args.pulse_volume).st_dev:
+            print('[system-cleanup] skipped=different-volume')
+            return
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print('[system-cleanup] skipped=running')
+            return
+        state = Path(os.environ.get('AIDEVOPS_LOG_DIR', Path.home() / '.aidevops/logs')) / 'disk-recovery'
+        state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if state.is_symlink() or state.stat().st_uid != os.getuid():
+            raise ValueError('unsafe recovery state')
+        stamp = state / f'scratch-{identity.st_dev}-{identity.st_ino}'
+        if stamp.is_file() and not stamp.is_symlink() and 0 <= time.time() - stamp.stat().st_mtime < 60:
+            print('[system-cleanup] skipped=recent')
+            return
+        raw = os.environ.get('PULSE_SCRATCH_CLEANUP_MAX_SECONDS', '')
+        seconds = int(raw) if raw.isdecimal() and len(raw) <= 6 else 0
+        args.max_seconds = min(seconds or 60, 300)
+        cleanup(args, root)
+        with tempfile.NamedTemporaryFile(dir=state, delete=False) as temp:
+            os.replace(temp.name, stamp)
+    finally:
+        os.close(fd)
+
+
 def cleanup(args, root):
     safe_root(root)
     if not root.exists():
@@ -423,13 +458,17 @@ try:
     elif command == 'cleanup':
         parser.add_argument('--force', action='store_true')
         parser.add_argument('--dry-run', action='store_false', dest='force')
+        parser.add_argument('--pulse-volume', help=argparse.SUPPRESS)
         parser.set_defaults(force=False)
         parser.add_argument('--max-seconds', type=int, default=int(os.environ.get('AIDEVOPS_TMP_CLEANUP_MAX_SECONDS', '0')))
         parser.add_argument('--batch-size', type=int, default=int(os.environ.get('AIDEVOPS_TMP_CLEANUP_BATCH_SIZE', '200')))
         args = parser.parse_args(arguments)
         if args.max_seconds < 0 or args.batch_size <= 0:
             raise ValueError('invalid cleanup budget or batch size')
-        cleanup(args, root)
+        if args.force and args.pulse_volume is not None:
+            pulse_cleanup(args, root)
+        else:
+            cleanup(args, root)
     else:
         usage = ('Usage: task-temp-helper.sh create TASK [--max-age 24h] [--owner-pid PID]\n'
                  '       task-temp-helper.sh cleanup [--force|--dry-run] [--max-seconds N] [--batch-size N]')
