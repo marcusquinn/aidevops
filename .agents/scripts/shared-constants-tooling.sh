@@ -98,9 +98,9 @@ aidevops_opencode_profile_value() {
 		v2:pinReason) printf 'Initial OpenCode V2 compatibility qualification\n' ;;
 		v2:pinPlatform) printf 'Linux\n' ;;
 		v2:pinRuntimeMode) printf 'headless\n' ;;
-		v2:lastCanaryDate) printf '2026-12-29\n' ;;
-		v2:lastCanaryResult) printf 'pass:%s\n' "$OPENCODE_V2_PLUGIN_TESTED_VERSION" ;;
-		v2:reviewDeadline) printf '2027-01-05\n' ;;
+		v2:lastCanaryDate) printf '2026-12-08\n' ;;
+		v2:lastCanaryResult) printf 'pass:2.4.6\n' ;;
+		v2:reviewDeadline) printf '2026-12-15\n' ;;
 		v1:package) printf 'opencode-ai\n' ;;
 		v1:binary) printf 'opencode\n' ;;
 		v1:pluginEntry) printf 'index.mjs\n' ;;
