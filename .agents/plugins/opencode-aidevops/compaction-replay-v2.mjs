@@ -30,7 +30,7 @@ import {
   readStore,
   writeStore,
 } from "./compaction-replay-v2-store.mjs";
-import { initialMediaShape, observeMediaShape, toV2Part } from "./compaction-replay-v2-media.mjs";
+import { hostMediaShape, observeMediaShape, toV2Part } from "./compaction-replay-v2-media.mjs";
 import { quotedIDs } from "./compaction-replay-v2-quotes.mjs";
 
 export const CHECKPOINT_PREFIX = "<conversation-checkpoint>";
@@ -139,6 +139,7 @@ function updateMediaShape(state, messages) {
   const next = observeMediaShape(state.media, messages);
   if (next.shape === state.media.shape && next.Asset === state.media.Asset) return;
   state.media = next;
+  state.host.remember(next);
   state.revision++;
 }
 
@@ -155,9 +156,11 @@ function replayParts(state, store, request, limits) {
   const entries = hiddenEntries(store, visible, checkpointText);
   // GH#39958: media in tokens, PDFs as labels, whole replay within a window share.
   const { selection, maxMediaTokens } = planReplay(entries, limits, windowTokens);
-  const context = { sessionID, anchorID, overflow: false, maxMedia: limits.maxMedia, maxMediaTokens, replayPdfs: limits.replayPdfs };
+  // GH#43811: the anchor belongs to local part IDs, not the replayed input.
+  // A new summary with identical selected turns should diverge at the summary.
+  const context = { sessionID, overflow: false, maxMedia: limits.maxMedia, maxMediaTokens, replayPdfs: limits.replayPdfs };
   const built = selection.selected.length > 0
-    ? buildReplayParts(selection, context, replayBoundary(store, context, selection))
+    ? buildReplayParts(selection, { ...context, anchorID }, replayBoundary(store, context, selection))
     : { parts: [], messages: 0, media: 0, mediaTokens: 0 };
   const parts = built.parts.map((part) => toV2Part(part, state.media));
   boundedSet(state.cache, sessionID, { key, checkpointText, parts });
@@ -212,15 +215,17 @@ function recordPrompt(state, event) {
 
 /**
  * Create the OpenCode 2 replay adapter. Both entry points fail open.
- * @param {{ storeDir: string, hostVersion?: string, qualityLog?: Function, limits?: object }} options
+ * @param {{ storeDir: string, directory?: string, hostVersion?: string, qualityLog?: Function, limits?: object }} options
  * @returns {{ recordPrompt: Function, inject: Function }}
  */
 export function createV2CompactionReplay(options) {
+  const host = hostMediaShape(options);
   const state = {
     storeDir: options.storeDir,
     qualityLog: options.qualityLog,
     limits: options.limits,
-    media: initialMediaShape(options.hostVersion),
+    host,
+    media: host.initial,
     stores: new Map(),
     cache: new Map(),
     revision: 0,

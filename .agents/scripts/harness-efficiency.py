@@ -12,12 +12,13 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from harness_cache import openai_cache
+from harness_cache import openai_cache, openai_compactions
 from harness_learning import learning
+from opencode_db_discovery import v2_db_path
 
 
 def read_database(path, report, *args):
-    if not path.is_file():
+    if path is None or not path.is_file():
         return {"available": False, "reason": "absent"}
     try:
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
@@ -105,13 +106,31 @@ def memory(db):
     """).fetchone())
 
 
+def client_labels(parser, labels):
+    # Explicit operator evidence only. The shared background service can serve
+    # multiple clients in a single session, and even within a single turn.
+    clients = {}
+    for label in labels:
+        client, _, session = label.partition(":")
+        if client not in ("desktop", "tui") or not session.startswith("ses_") or not session[4:].isalnum():
+            parser.error("expected --cache-client desktop:ses_ID or tui:ses_ID")
+        if clients.setdefault(session, client) != client:
+            parser.error("a session cannot be assigned to both clients")
+    return clients
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--days", type=int, default=1)
     parser.add_argument("--learning", action="store_true", help="include retained local miner evidence")
     parser.add_argument("--cache", action="store_true", help="include OpenCode 2 OpenAI prefix and cache usage")
     parser.add_argument("--cache-session", help="limit only the cache report to one exact OpenCode session ID")
+    parser.add_argument("--cache-client", action="append", default=[], metavar="CLIENT:SESSION",
+                        help="label an exclusively desktop or tui session for this report only (repeatable)")
+    parser.add_argument("--cache-compactions", action="store_true",
+                        help="also read separate OpenAI compaction counters from active OpenCode 2 history")
     args = parser.parse_args()
+    clients = client_labels(parser, args.cache_client)
     if not 1 <= args.days <= 30:
         parser.error("--days must be 1 to 30")
     root = Path.home() / ".aidevops/.agent-workspace"
@@ -123,8 +142,11 @@ def main():
     result = {"since": since, "usage": read_database(path, ledger, since),
               "active_session_events": read_database(path, events, since),
               "local_memory_snapshot": read_database(memory_root / "memory.db", memory)}
-    if args.cache or args.cache_session is not None:
-        result["openai_cache"] = read_database(path, openai_cache, since, args.cache_session)
+    if args.cache or args.cache_session is not None or clients or args.cache_compactions:
+        result["openai_cache"] = read_database(path, openai_cache, since, args.cache_session, clients)
+    if args.cache_compactions:
+        result["openai_compactions"] = read_database(v2_db_path(), openai_compactions,
+                                                    int(start.timestamp() * 1000), args.cache_session, clients)
     if args.learning:
         miner = Path(os.environ.get("SESSION_MINER_MINER_DIR") or root / "session-miner")
         result["retained_signals"] = learning(miner, int(start.timestamp() * 1000))

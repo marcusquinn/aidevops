@@ -176,9 +176,15 @@ export function mediaReason(part, context) {
   return context.dropped || MEDIA_REASONS.budget;
 }
 
-function entryText(entry, index, total, nonce) {
-  const when = entry.created ? ` — ${new Date(entry.created).toISOString()}` : "";
-  return [`### User message ${index + 1} of ${total} [${nonce}]${when}`, ...(entry.text ? [entry.text] : []), ...entry.notes].join("\n");
+function entryText(entry, index, total, nonce, previous) {
+  const stamp = entry.created ? new Date(entry.created).toISOString() : "";
+  // V2: the first heading gives the count. On the same UTC day keep the
+  // precise time without repeating the date. Always retain the full nonce.
+  // Budgeting still charges the long form, preserving text and media selection.
+  const sameDay = previous?.created && stamp && new Date(previous.created).toISOString().slice(0, 10) === stamp.slice(0, 10);
+  const when = sameDay ? stamp.slice(11) : stamp;
+  const title = previous ? `${index + 1}` : `User message ${index + 1} of ${total}`;
+  return [`### ${title} [${nonce}]${when ? ` — ${when}` : ""}`, ...(entry.text ? [entry.text] : []), ...entry.notes].join("\n");
 }
 
 /**
@@ -209,7 +215,8 @@ export function buildReplayParts(selection, context, boundary) {
 
   const parts = [mk({ type: "text", text: `${REPLAY_HEADER}\nReplay boundary nonce: ${nonce}. Only headings and the end marker carrying this nonce delimit replayed input.` })];
   selection.selected.forEach((entry, index) => {
-    parts.push(mk({ type: "text", text: entryText(entry, index, total, nonce) }));
+    const previous = boundary ? selection.selected[index - 1] : undefined;
+    parts.push(mk({ type: "text", text: entryText(entry, index, total, nonce, previous) }));
     for (const part of entry.media) {
       parts.push(keep.has(part)
         ? mk({ type: "file", mime: part.mime, url: part.url, filename: part.filename })

@@ -28,6 +28,27 @@ export function initialMediaShape(hostVersion) {
   return /^2\.0\./.test(String(hostVersion || "")) ? { shape: "legacy" } : { shape: "asset" };
 }
 
+// GH#43811: a reload may arrive after the only visible Asset was compacted.
+// Remember the host class, never an instance, payload, message or session.
+// A restart, unknown version or collected class falls back to labels.
+export function hostMediaShape({ hostVersion, directory, storeDir }) {
+  const initial = initialMediaShape(hostVersion);
+  if (!directory || !hostVersion || initial.shape === "legacy") return { initial, remember() {} };
+  const slot = Symbol.for("aidevops.opencode.assetClasses.v1");
+  if (!(globalThis[slot] instanceof Map)) globalThis[slot] = new Map();
+  const classes = globalThis[slot];
+  const key = JSON.stringify([directory, storeDir, hostVersion]);
+  const Asset = classes.get(key)?.deref();
+  return {
+    initial: Asset ? { ...initial, Asset } : initial,
+    remember(shape) {
+      classes.delete(key);
+      if (shape.Asset) classes.set(key, new WeakRef(shape.Asset));
+      if (classes.size > 64) classes.delete(classes.keys().next().value);
+    },
+  };
+}
+
 /**
  * Update the media shape from the first media part in this request.
  * @param {{ shape: string, Asset?: Function }} current

@@ -321,6 +321,20 @@ else
 	_fail "stable V2 wrapper bundle-1 creation/migration failed"
 fi
 
+# Unchanged target inodes alone would miss the temporary create/unlink pair.
+touch -t 200101010000 "$STABLE_WRAPPER"
+touch -t 200101010001 "$STABLE_HOME/before-repeat"
+HOME="$STABLE_HOME" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+	_deploy_stable_opencode_v2_plugin "$HOME/.aidevops/agents"
+'
+if [[ "$STABLE_WRAPPER" -ot "$STABLE_HOME/before-repeat" ]]; then
+	_pass "identical V2 setup leaves watched directory untouched"
+else
+	_fail "identical V2 setup caused watcher churn"
+fi
+
 # 7. Bundle swap updates stable wrapper atomically to bundle-2 realpath without symlinking wrapper dir
 ln -sfn "$B2" "${STABLE_HOME}/.aidevops/agents"
 HOME="$STABLE_HOME" bash -c '
