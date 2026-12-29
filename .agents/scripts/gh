@@ -1194,6 +1194,7 @@ unset _GH_PR_IDENTITY_ORIGIN
 # exact aidevops shim and must not retry the consumed descriptor through REST.
 
 # --- --body case -------------------------------------------------------------
+_sig_footer=""
 if [[ "${_modified_args[0]:-}:${_modified_args[1]:-}" != "pr:merge" &&
 	$_body_idx -ge 0 && -n "$_body_val" ]]; then
 	if ! _shim_has_rendered_sig_footer <<<"$_body_val"; then
@@ -1303,6 +1304,12 @@ fi
 # Managed-label provisioning is a write and must happen only after all normal
 # authorization, privacy, and local preparation gates accept the native create.
 _shim_ensure_requested_managed_labels_for_create || true
+if [[ "${_modified_args[0]:-}:${_modified_args[1]:-}" == "issue:create" && -n "$_sig_footer" ]]; then
+	_creator_repo=$(_shim_target_repo_slug "${_modified_args[@]}" 2>/dev/null || true)
+	managed_creator_label_args "$_creator_repo" "$_sig_footer" _shim_authenticated_actor_has_repo_write \
+		_shim_managed_label_inventory_runner _shim_managed_label_create_runner "${_modified_args[@]}"
+	_modified_args+=(${_MANAGED_CREATOR_ARGS[@]+"${_MANAGED_CREATOR_ARGS[@]}"})
+fi
 
 # GH#21857: instrument write commands (issue comment/create/edit, pr create/
 # comment/edit) — these all use the GraphQL endpoint.

@@ -355,6 +355,30 @@ fi
 echo ""
 echo "Test 16: raw interactive tracking issue label normalization"
 _reset_log
+export STUB_SIGNATURE='plugin for [OpenCode](https://opencode.ai) v2.6.7 with openai/gpt-6.3-astra spent 1m'
+"$SHIM_RUN" issue create --repo owner/repo --title "Report" --body "Model: other" 2>/dev/null
+if _argv_has_pair --label creator-harness:opencode-v2 && _argv_has_pair --label creator-model:gpt-6.3-astra &&
+	grep -q '^label create creator-model:gpt-6.3-astra ' "$STUB_GH_LABEL_LOG"; then
+	_pass "issue creator labels come from the generated signature, not body prose"
+else
+	_fail "missing issue creator labels" "argv: $(_read_argv)"
+fi
+_reset_log
+STUB_GH_PERMISSION="read" "$SHIM_RUN" issue create --repo owner/repo --title "Report" --body "External" 2>/dev/null
+if [[ "$(_read_argv)" != *creator-* && ! -s "$STUB_GH_LABEL_LOG" ]]; then
+	_pass "read-only issue creator leaves attribution to repository triage"
+else
+	_fail "unverified creator attempted label provisioning" "argv: $(_read_argv)"
+fi
+_reset_log
+STUB_MANAGED_LABEL_CREATE_FAIL=1 "$SHIM_RUN" issue create --repo owner/repo --title "Report" --body "Retry" 2>/dev/null
+if [[ "$(_read_argv)" != *creator-* ]] && _argv_has_pair --title Report; then
+	_pass "failed creator label provisioning still creates the issue"
+else
+	_fail "missing creator labels must not break issue creation" "argv: $(_read_argv)"
+fi
+unset STUB_SIGNATURE
+_reset_log
 "$SHIM_RUN" issue create --repo owner/repo --title "t3565: Harden issue labels" --body "tracking body" 2>/dev/null
 argv=$(_read_argv)
 if [[ "$argv" == *$'--label\norigin:interactive'* ]] &&

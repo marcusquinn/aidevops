@@ -109,6 +109,16 @@ their existing behavior.
   installed executable path if it is not on PATH. It uses existing `gh`
   authentication and needs no `github-cli-config.json`; that file is optional
   multi-account configuration for the legacy `github-cli-helper.sh` only.
+- Issue creation records `creator-harness:` and `creator-model:` from the
+  generated signature where the actor has write access. These are reporter
+  metadata, never `model:` routing or trust signals. OpenCode includes its
+  major generation when known. Model IDs match the displayed name; long IDs
+  use a digest suffix to fit GitHub's label limit.
+  On `opened`, triage fills missing fields from a complete footer or explicit
+  `Reporter harness: Claude Code` and `Reporter model: <id>` lines in unsigned
+  reports. External reports can only select known harnesses and catalogued
+  models. Missing evidence stays unlabelled. Edits, reopens and later worker
+  assignments do not reattribute issues.
 - Explicit bounded publication uses `gh-write-helper.sh batch MANIFEST.json`.
   The owner-only manifest and every body file must live under
   `AIDEVOPS_TEMP_DIR`. Schema `aidevops.github-write-batch/v1` accepts 1-10

@@ -29,10 +29,9 @@ name: Issue Triage Gate (reusable)
 #     external-contributor label), so a reopened, already-approved external
 #     issue is not re-gated or re-welcomed.
 #
-# The redirect-link scanner is fetched from the framework repository at the
+# The scanner and creator reader are fetched from the framework repository at the
 # caller's pinned aidevops_ref (never from the caller repository), using
-# sparse checkout of three files. Checkout failure is non-fatal: the trust
-# labels are the critical outcome; only the spam comment suppression degrades.
+# sparse checkout. Missing optional tools must not interrupt the trust gate.
 
 on:
   workflow_call:
@@ -86,6 +85,8 @@ jobs:
             .agents/configs/redirect-hosts.conf
             .agents/scripts/redirect_link_policy.py
             .agents/scripts/redirect_link_rules.py
+            .agents/scripts/issue-creator-labels.mjs
+            .agents/configs/model-pricing.json
           sparse-checkout-cone-mode: false
 
       - name: Scan for redirect links
@@ -104,11 +105,19 @@ jobs:
           fi
           echo "spam=${spam}" >> "$GITHUB_OUTPUT"
 
+      - name: Read original issue creator evidence
+        if: github.event.action == 'opened'
+        id: creator
+        continue-on-error: true
+        run: node __aidevops/.agents/scripts/issue-creator-labels.mjs --opened >> "$GITHUB_OUTPUT"
+
       - name: Check author association and apply triage label
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           REDIRECT_LINK_SPAM: ${{ steps.redirect.outputs.spam }}
           AIDEVOPS_REPOSITORY: ${{ inputs.aidevops_repository || 'marcusquinn/aidevops' }}
+          CREATOR_LABELS: ${{ steps.creator.outputs.labels }}
+          CREATOR_KNOWN: ${{ steps.creator.outputs.known }}
         with:
           script: |
             const issue = context.payload.issue;
@@ -183,6 +192,40 @@ jobs:
               }
             }
 
+            // GH#43868 #aidevops:trust-boundary — declarative provenance only.
+            // Never let external bodies expand the model catalogue or supply
+            // routing labels. Complete the mandatory trust actions first.
+            async function addCreatorLabels() {
+              const raw = authorIsTrusted ? process.env.CREATOR_LABELS : process.env.CREATOR_KNOWN;
+              if (action !== 'opened' || !raw) return;
+              const names = raw.split(',');
+              if (names.length > 2 || !names.every(n => /^creator-(harness|model):[a-z0-9][a-z0-9_.-]{0,35}$/.test(n))) return;
+              try {
+                const target = {...context.repo, issue_number: issue.number};
+                for (const name of names) {
+                  try {
+                    await github.rest.issues.getLabel({...context.repo, name});
+                  } catch (error) {
+                    if (error.status !== 404) throw error;
+                    try {
+                      await github.rest.issues.createLabel({...context.repo, name, color: 'DDEBF7',
+                        description: 'Reported issue creator; not a dispatch instruction'});
+                    } catch (race) {
+                      if (race.status !== 422) throw race;
+                      await github.rest.issues.getLabel({...context.repo, name});
+                    }
+                  }
+                }
+                // Re-read after provisioning so a concurrent correction wins.
+                const {data: present} = await github.rest.issues.listLabelsOnIssue({...target, per_page: 100});
+                if (present.length >= 100) return;
+                const needed = names.filter(n => !present.some(l => l.name.toLowerCase().startsWith(n.split(':')[0] + ':')));
+                if (needed.length) await github.rest.issues.addLabels({...target, labels: needed});
+              } catch {
+                core.warning('Could not apply optional issue creator labels');
+              }
+            }
+
             if (authorIsTrusted) {
               console.log(`Author ${author} has role ${association} — bypassing triage`);
 
@@ -203,6 +246,7 @@ jobs:
                   throw error;
                 }
               }
+              await addCreatorLabels();
               return;
             }
 
@@ -279,7 +323,6 @@ jobs:
                 labels: triageLabels
               });
             }
-
             // GH#18197: file-size-debt and function-complexity-debt issues are exclusively
             // machine-generated. A non-maintainer creating one is either a mistake or an
             // attempt to bypass the assignee gate. Strip the label and apply needs-maintainer-review.
@@ -362,6 +405,7 @@ jobs:
               console.log(`Issue #${issue.number} contains a redirect link — skipping welcome comment`);
               return;
             }
+            await addCreatorLabels();
 
             // Post a welcome comment. The approve command is repo-qualified so a
             // maintainer can run it from any checkout. The /log-issue-aidevops

@@ -472,6 +472,7 @@ _gh_wrapper_auto_sig_inline() {
 		sig_footer=$'\n'"<!-- aidevops:$(session_origin_label) -->"
 	else
 		sig_footer=$("$sig_helper" footer --body "$body_val" 2>/dev/null || echo "")
+		_GH_WRAPPER_GENERATED_FOOTER="$sig_footer"
 	fi
 	[[ -z "$sig_footer" ]] && return 0
 	local new_body="${body_val}${sig_footer}"
@@ -488,6 +489,7 @@ _gh_wrapper_auto_sig_inline() {
 
 _gh_wrapper_auto_sig() {
 	_GH_WRAPPER_SIG_MODIFIED_ARGS=("$@")
+	_GH_WRAPPER_GENERATED_FOOTER=""
 	local sig_helper
 	sig_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-signature-helper.sh"
 	[[ -x "$sig_helper" ]] || return 0
@@ -553,6 +555,7 @@ _gh_wrapper_auto_sig() {
 			sig_footer=$'\n'"<!-- aidevops:$(session_origin_label) -->"
 		else
 			sig_footer=$("$sig_helper" footer 2>/dev/null || echo "")
+			_GH_WRAPPER_GENERATED_FOOTER="$sig_footer"
 		fi
 		[[ -z "$sig_footer" ]] && return 0
 		local signed_body_file
