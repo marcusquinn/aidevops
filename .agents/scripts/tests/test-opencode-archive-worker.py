@@ -28,6 +28,7 @@ import lib.opencode_archive_api as archive_api  # noqa: E402
 import lib.opencode_archive_evidence as archive_evidence  # noqa: E402
 import lib.opencode_archive_policy as archive_policy  # noqa: E402
 import lib.opencode_archive_receipts as archive_receipts  # noqa: E402
+import opencode_archive_research as research  # noqa: E402
 import opencode_archive_sync as archive_sync  # noqa: E402
 import opencode_archive_worker as archive_worker  # noqa: E402
 
@@ -194,6 +195,52 @@ class TestOpenCodeArchiveWorkerReceipts(unittest.TestCase):
         path.write_text(json.dumps(record), encoding="utf-8")
         path.chmod(0o600)
         return path
+
+    def test_research_completion_requires_one_exact_unprotected_generation(self) -> None:
+        database = self.v2_root / "data/opencode/opencode.db"
+        database.parent.mkdir(parents=True)
+        self.worker_db.rename(database)
+        with mock.patch.dict(os.environ, {"AIDEVOPS_OPENCODE_V2_ROOT": str(self.v2_root),
+                                         "AIDEVOPS_OPENCODE_V2_DATA_HOME": str(self.v2_root / "data"),
+                                         "AIDEVOPS_HEADLESS_ARCHIVE_ON_COMPLETE": "1",
+                                         "AIDEVOPS_AI_RESEARCH_ARCHIVE_ON_COMPLETE": "1"}), \
+                mock.patch.object(research, "ArchiveAPI") as factory:
+            title = research.prepare()
+            start = int(title.split()[-1].split("-")[0])
+            with sqlite3.connect(database) as db:
+                db.execute("ALTER TABLE session_v2 ADD COLUMN title TEXT")
+                db.execute("ALTER TABLE session_v2 ADD COLUMN directory TEXT")
+                db.execute("ALTER TABLE session_message ADD COLUMN type TEXT DEFAULT 'user'")
+                db.execute("UPDATE session_v2 SET title=?,directory=?,time_created=?,time_updated=?,time_busy=?,time_idle=?",
+                           (title, str(self.root), start, start, start, start))
+            api = factory.return_value
+            row = {"id": self.sid, "title": title, "outcome": "succeeded",
+                   "time": dict.fromkeys(("created", "updated", "busy", "idle"), start)}
+            api.session.return_value = row
+            api.protected.return_value = {self.sid}
+            research.finish(title, str(self.root))
+            api.archive.assert_not_called()
+            api.protected.return_value = set()
+            with mock.patch.dict(os.environ, {"AIDEVOPS_HEADLESS_ARCHIVE_ON_COMPLETE": "0"}):
+                self.assertFalse(research.prepare())
+                research.finish(title, str(self.root))
+            research.finish(title, str(self.work_dir))
+            research.finish(title + "other", str(self.root))
+            api.archive.assert_not_called()
+
+            def resume(_sid):
+                with sqlite3.connect(database) as connection:
+                    connection.execute("UPDATE session_part SET time_updated=time_updated+1")
+                return row
+
+            api.session.side_effect = resume
+            research.finish(title, str(self.root))
+            api.archive.assert_not_called()
+            api.session.side_effect = None
+            research.finish(title, str(self.root))
+            api.archive.assert_called_once_with(self.sid)
+            self.assertFalse((self.state / f"{self.sid}.worker").exists())
+            self.assertTrue((self.state / f"{self.sid}.done").is_file())
 
     def test_dead_headless_presence_allows_complete_receipt(self) -> None:
         self._write_presence({
