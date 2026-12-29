@@ -50,7 +50,7 @@
         "@fontsource/ibm-plex-mono": "5.3.2",
         "@fontsource/ibm-plex-sans": "5.3.0",
         "@fontsource/ibm-plex-serif": "5.3.1",
-        "@fontsource/inter": "5.3.0",
+        "@fontsource/inter": "5.3.2",
         "@fontsource/mohave": "5.3.0",
         "@fontsource/playpen-sans": "5.3.0",
         "@fontsource/poppins": "5.3.1",
@@ -99,7 +99,7 @@
 
     "@fontsource/ibm-plex-serif": ["@fontsource/ibm-plex-serif@5.3.1", "", {}, "sha512-UGev7zFbdSDtfmpi0AVDU4xFxPe1Z6UU5rwBqJzQ7LA5HyZmz7VAFez+AH0Vo7497cgzmXQlW4OCtHmhxyxJPA=="],
 
-    "@fontsource/inter": ["@fontsource/inter@5.3.0", "", {}, "sha512-RofMylZmjlJEfELXeNHFWBRcSs75rGU/6bV2S2jfnvv/3rPXPGe0LgUJTklcHZ9lM4OZmAVFhcJPnACfb91A3g=="],
+    "@fontsource/inter": ["@fontsource/inter@5.3.2", "", {}, "sha512-I+pXQo1WKffhFiryhbijhnUhoTYAy5WXaAXrRWe7VzMFEKUyQEnSrbNB3IogsYpw1rD0RUNm5SzrV5CCuBMQ7w=="],
 
     "@fontsource/mohave": ["@fontsource/mohave@5.3.0", "", {}, "sha512-DxFmpRJfk6Ga43UPHRzYi1/2xOifiCxGHlZhDx9aY9vusnDNLRfyWooqv11dlarVCeAtU+09PoZf0587oYZNAA=="],
 
