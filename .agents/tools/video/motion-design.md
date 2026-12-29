@@ -22,6 +22,7 @@ Shared intake, budget, critic and artifact rules: `workflows/creative-production
 | Existing project framework | The repo already renders video; keep its engine | That framework's skill |
 | Plain `seek(t)` page | One-off films, loops, kinetic type, zero dependencies; a common unprompted model choice | This file |
 | Remotion (React) | Series, templates, data-driven or parameterised video, captions, Lambda/SaaS | `tools/video/remotion/remotion.md` |
+| Bloodshot (Blood) | Procedural 3D films, simulation and compositing in code; optional BloodGrip camera motion | `tools/video/bloodshot.md` |
 | HyperFrames (HTML + GSAP) | Website/mockup-to-video, overlays inside an edit | `tools/video/video-use-skill.md` animation slots |
 | Generated base + code layer | Physics or characters that are costly to hand-code, then traced or composited in code for a consistent look | `content/media-generation-providers.md` (budgeted) |
 
