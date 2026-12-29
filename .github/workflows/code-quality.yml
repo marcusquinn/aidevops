@@ -1669,7 +1669,7 @@ jobs:
     - name: SonarCloud Scan
       id: sonarcloud_scan
       if: env.SONAR_TOKEN != ''
-      uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+      uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
       # SonarCloud may fail on fork PR merge refs even when SONAR_TOKEN is
       # available (e.g., maintainer re-runs). Non-fatal — other quality tools
       # (Codacy, CodeFactor, Qlty) still provide coverage.
