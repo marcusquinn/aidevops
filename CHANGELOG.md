@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.492] - 2026-12-29
+
+### Changed
+
+- Maintenance: bump TypeScript from 7.0.2 to 7.1.2 (#43857)
+- Maintenance: bump hono from 4.13.26 to 5.0.3 (#43854)
+- Maintenance: bump vite from 8.4.0 to 8.4.5 (#43853)
+- Maintenance: bump SonarSource/sonarqube-scan-action to v9.0.0 (#43851)
+
+### Fixed
+
+- Keep managed chat servers running past the worker age limit (#43856)
+
 ## [3.39.491] - 2026-12-29
 
 ### Added
