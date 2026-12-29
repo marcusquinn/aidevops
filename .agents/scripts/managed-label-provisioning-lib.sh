@@ -39,7 +39,7 @@ _MANAGED_APPROVAL_ISSUE_LABEL_SPECS=(
 )
 
 _MANAGED_HOLD_FOR_REVIEW_LABEL_SPECS=(
-	"hold-for-review" "Opt-out: block issue auto-dispatch or PR auto-merge for maintainer review" "E4007C"
+	"hold-for-review" "Opt-out: pause issue dispatch or PR Pulse passes (merge, review, CI) for maintainer review" "E4007C"
 )
 
 # GH#36292: signed release requests put a hold on the PR and an approval-only,

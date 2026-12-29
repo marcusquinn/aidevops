@@ -767,6 +767,12 @@ cmd_scan_pr() {
 	return 0
 }
 
+# Blocking hold-for-review here is intentional (PR #24426, GH#43593,
+# reference/workflow-strategy.md): a PR hold pauses all autonomous Pulse passes
+# until a maintainer inspects or lifts it. To keep worker fixes active without
+# auto-merging, set AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 (reference/auto-merge.md),
+# apply needs-review-fixes alongside hold-for-review (GH#43593), or run
+# dispatch-pr explicitly for a single PR.
 _prrts_labels_block_response() {
 	local labels_csv="$1"
 	local labels=",${labels_csv},"
