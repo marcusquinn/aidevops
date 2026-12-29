@@ -76,6 +76,48 @@ Example of a bad pointer:
 
 The bad pointer requires the model to go read the reference before knowing whether to act. The good pointer gives the model enough to act correctly in the common case, with reference available for edge cases.
 
+## Repository learning
+
+When feedback changes a recurring decision, make it usable by a session
+with no transcript, local memory or access to the original reviewer. Apply
+this to ordinary projects and agent sources. Respect their existing layout;
+a small project may need one paragraph, not a new index.
+
+1. **Locate the decision.** Start with the words someone would use to ask
+   for the result. Follow the project entry point and search for the old
+   value, its synonyms, contrary advice, templates and execution defaults.
+   A rule known only to an optional specialist will miss general sessions.
+2. **Update one owner.** Put the choice at the point of use. State when
+   it applies, the default, the exception and how to verify it. Distinguish
+   owner preference, measured evidence (conditions and limits) and an open
+   hypothesis. An example, benchmark or preference cannot grant authority.
+   Keep private evidence in its authorised store. Share only the portable,
+   redacted principle across projects; never copy private examples or paths.
+3. **Connect the routes.** Keep safety and universal stops inline. Link
+   task language to the exact section from the existing entry point and
+   any alternate primary. Route to one relevant procedure before optional
+   branches, not a reading list. Keep history and reproduction detail
+   behind the rule. Update the source of generated content, registry or
+   template, then check the actual output. Retire conflicting examples.
+   Leave framework-managed blocks to their generator.
+4. **Replay from a cold start.** Try the normal request, an exception and
+   a nearby task that should not activate the rule. From each real entry
+   path, verify the route, the decision and the next action or stop. Check
+   relative links in the deployed layout too. Exercise the existing parser,
+   dry run or gate, not just a prose search. Verify checks actually ran.
+   If a path fails, repair the nearest missing pointer or stale default.
+
+For example, “send a sample” and “issue the final” might share an export
+command but differ in approval and destination. Link both routes to the
+same delivery rule, then verify the sample stays internal and the final
+stops without approval. An unrelated import should need neither guide.
+
+Report the old and new routes and what each check proved. File bytes and
+number of mandatory reads diagnose overhead, not model token usage or
+comprehension. Use [context measurements](context-budget.md) for runtime
+claims. See [self-improvement](self-improvement.md) for ownership and
+follow-up when the durable fix belongs elsewhere.
+
 ## Compression Ratchet
 
 Self-improvement sessions that ADD to build.txt or AGENTS.md should:

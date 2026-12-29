@@ -135,7 +135,7 @@ Skip if you lack Edit/Write/Bash tools. Otherwise, before any file modification 
 
 ### Progressive disclosure and model judgment
 
-- Keep always-loaded guidance universal and short; detailed playbooks live in reference files, workflows, tools, or hooks. `AGENTS.md` + `prompts/build.txt` must stay under the CI size ratchet. Full policy: `reference/progressive-disclosure.md`.
+- Keep startup rules universal and under the `AGENTS.md` + `prompts/build.txt` CI ratchet. For repo lessons, update one decision guide and verify the route from a fresh start: `reference/progressive-disclosure.md` § Repository learning.
 - Intelligence over determinism: scripts handle deterministic mechanics; the model handles prioritisation, triage, dedup, decomposition, and trade-offs. Use the cheapest capable model.
 
 ## Quick Reference

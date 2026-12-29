@@ -413,7 +413,9 @@ Create `.md` files in this directory for domain-specific context:
   data-model.md          # Database schema and relationships
 ```
 
-Each file is read on demand by AI assistants when relevant to the task.
+Route common requests to the relevant section, not a list of files to read.
+When feedback changes a rule, update its home and any conflicting defaults.
+Check that a fresh session can find the rule, its exception and how to verify it.
 
 ## Git Worktrees
 
