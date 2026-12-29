@@ -1846,6 +1846,21 @@ ensure_origin_labels_exist() {
 	return $?
 }
 
+# Ensure hold-for-review exists before opening or labelling a held PR (GH#43812).
+# Caches only verified successes so transient inventory/create failures retry.
+_HOLD_FOR_REVIEW_LABEL_ENSURED=""
+ensure_hold_for_review_label_exists() {
+	local repo="$1"
+	[[ -n "$repo" ]] || return 1
+	case ",${_HOLD_FOR_REVIEW_LABEL_ENSURED:-}," in
+	*",$repo,"*) return 0 ;;
+	esac
+	managed_labels_ensure_hold_for_review "$repo" \
+		_gh_managed_label_names_snapshot _gh_managed_label_create_runner || return 1
+	_HOLD_FOR_REVIEW_LABEL_ENSURED="${_HOLD_FOR_REVIEW_LABEL_ENSURED:+$_HOLD_FOR_REVIEW_LABEL_ENSURED,}$repo"
+	return 0
+}
+
 _gh_managed_label_create_runner() {
 	local repo="$1"
 	local label_name="$2"

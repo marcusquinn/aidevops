@@ -101,7 +101,9 @@ load_functions() {
 	extract_function _issue_pr_only_contract_state
 	extract_function _merge_headless_pr_only_scope_clear
 	extract_function _merge_parent_task_open_children_clear
+	extract_function _ensure_pr_hold_label_provisioned
 	extract_function _apply_pr_only_hold
+	extract_function _commit_and_pr_publish
 	extract_function _merge_authority_metadata_valid
 	extract_function _merge_is_headless_session
 	extract_function _merge_interactive_preference_clear
@@ -165,9 +167,11 @@ export FIXTURE_TRUSTED_ISSUE_SYNC
 FIXTURE_ISSUE_JSON='{"author_association":"OWNER","body":"plain brief"}'
 FIXTURE_ISSUE_API_FAIL=0
 FIXTURE_HOLD_LABELS_CSV=""
+FIXTURE_HOLD_PROVISION_FAIL=0
 FIXTURE_LABEL_EDIT_FAIL=0
 ISSUE_API_CALLS="${TEST_ROOT}/issue-api-calls.log"
 ISSUE_VIEW_CALLS="${TEST_ROOT}/issue-view-calls.log"
+HOLD_PROVISION_CALLS="${TEST_ROOT}/hold-provision-calls.log"
 LABEL_EDIT_CALLS="${TEST_ROOT}/label-edit-calls.log"
 PR_ONLY_MARKER='<!-- aidevops:completion-contract:pr-only/v1 -->'
 AUTHORITY_GUARD_PASS=1
@@ -381,6 +385,7 @@ reset_fixture() {
 	FIXTURE_ISSUE_JSON='{"author_association":"OWNER","body":"plain brief"}'
 	FIXTURE_ISSUE_API_FAIL=0
 	FIXTURE_HOLD_LABELS_CSV=""
+	FIXTURE_HOLD_PROVISION_FAIL=0
 	FIXTURE_LABEL_EDIT_FAIL=0
 	FIXTURE_READINESS_RC=0
 	FIXTURE_CHECK_STATUS=""
@@ -391,6 +396,7 @@ reset_fixture() {
 	AUTHORITY_GUARD_FAIL_ON_CALL=0
 	: >"$ISSUE_API_CALLS"
 	: >"$ISSUE_VIEW_CALLS"
+	: >"$HOLD_PROVISION_CALLS"
 	: >"$LABEL_EDIT_CALLS"
 	: >"$CRYPTO_CALLS"
 	: >"$MERGE_CALLS"
@@ -704,6 +710,12 @@ test_hold_for_review_guard() {
 	return 0
 }
 
+ensure_hold_for_review_label_exists() {
+	printf '%s\n' "$*" >>"$HOLD_PROVISION_CALLS"
+	[[ "$FIXTURE_HOLD_PROVISION_FAIL" -eq 0 ]]
+	return $?
+}
+
 gh_pr_edit_safe() {
 	printf '%s\n' "$*" >>"$LABEL_EDIT_CALLS"
 	[[ "$FIXTURE_LABEL_EDIT_FAIL" -eq 0 ]]
@@ -840,10 +852,43 @@ test_pr_only_contract_enforcement() {
 	FIXTURE_HOLD_LABELS_CSV="origin:worker,hold-for-review"
 	local apply_rc=0
 	_apply_pr_only_hold 900 owner/repo >/dev/null 2>&1 || apply_rc=$?
-	if [[ "$apply_rc" -eq 0 ]] && grep -q -- '--add-label hold-for-review' "$LABEL_EDIT_CALLS"; then
-		print_result "PR-only hold applied and verified on the created PR" 0
+	if [[ "$apply_rc" -eq 0 ]] && grep -q '^owner/repo$' "$HOLD_PROVISION_CALLS" && grep -q -- '--add-label hold-for-review' "$LABEL_EDIT_CALLS"; then
+		print_result "PR-only hold provisions hold-for-review and verifies it on the created PR" 0
 	else
-		print_result "PR-only hold applied and verified on the created PR" 1 "rc=$apply_rc edits=$(<"$LABEL_EDIT_CALLS")"
+		print_result "PR-only hold provisions hold-for-review and verifies it on the created PR" 1 "rc=$apply_rc provision=$(<"$HOLD_PROVISION_CALLS") edits=$(<"$LABEL_EDIT_CALLS")"
+	fi
+
+	reset_fixture
+	FIXTURE_HOLD_PROVISION_FAIL=1
+	apply_rc=0
+	_apply_pr_only_hold 900 owner/repo >/dev/null 2>&1 || apply_rc=$?
+	if [[ "$apply_rc" -eq 1 && ! -s "$LABEL_EDIT_CALLS" ]]; then
+		print_result "failed hold-for-review provisioning aborts before editing PR labels" 0
+	else
+		print_result "failed hold-for-review provisioning aborts before editing PR labels" 1 "rc=$apply_rc edits=$(<"$LABEL_EDIT_CALLS")"
+	fi
+
+	# GH#43812: _commit_and_pr_publish provisions hold-for-review before PR creation
+	# and aborts before opening an unheld PR if provisioning fails.
+	local publish_order="${TEST_ROOT}/publish-order.log"
+	: >"$publish_order"
+	apply_rc=0
+	(
+		branch="feature/runtime-pending" skip_hooks=0 repo="owner/repo" replacement_pr=""
+		replacement_reason="" parent_issue=1 pr_only_scope=0 pr_body="runtime-pending"
+		pr_title="GH#1: fix" origin_label="origin:worker" commit_message="fix: x"
+		issue_number="1" extra_labels=()
+		_push_branch() { return 0; }
+		_full_loop_submission_checkpoint() { return 0; }
+		_pr_body_declares_runtime_pending() { return 0; }
+		ensure_hold_for_review_label_exists() { printf 'provision:%s\n' "$1" >>"$publish_order"; return 1; }
+		_create_or_continue_pr() { printf 'create-pr\n' >>"$publish_order"; printf '901\n'; return 0; }
+		_commit_and_pr_publish
+	) >/dev/null 2>&1 || apply_rc=$?
+	if [[ "$apply_rc" -eq 1 ]] && grep -q '^provision:owner/repo$' "$publish_order" && ! grep -q '^create-pr$' "$publish_order"; then
+		print_result "runtime-pending commit-and-pr aborts before creating an unheld PR when provisioning fails" 0
+	else
+		print_result "runtime-pending commit-and-pr aborts before creating an unheld PR when provisioning fails" 1 "rc=$apply_rc order=$(<"$publish_order")"
 	fi
 
 	reset_fixture

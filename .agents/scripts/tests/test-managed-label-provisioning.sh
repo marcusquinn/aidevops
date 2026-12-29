@@ -166,6 +166,43 @@ assert_count "release approval creates missing dispatch mutex label" 1 'gh label
 assert_count "release approval reuses present request label" 0 'gh label create release-approval-required '
 assert_count "release approval never creates the dispatch label" 0 'gh label create auto-dispatch '
 
+# GH#43812: held PRs provision hold-for-review before creation and cache successes only.
+: >"$CALL_LOG"
+_HOLD_FOR_REVIEW_LABEL_ENSURED=""
+TEST_INVENTORY_RC=0
+TEST_WRITE_RC=0
+TEST_LABEL_SNAPSHOT='origin:interactive'
+ensure_hold_for_review_label_exists owner/repo
+assert_count "missing hold-for-review label is created once" 1 'gh label create hold-for-review --repo owner/repo'
+ensure_hold_for_review_label_exists owner/repo
+assert_count "created hold-for-review label is cached" 1 'read route=managed-label-inventory-rest'
+
+: >"$CALL_LOG"
+_HOLD_FOR_REVIEW_LABEL_ENSURED=""
+TEST_LABEL_SNAPSHOT=$'origin:interactive\nhold-for-review'
+ensure_hold_for_review_label_exists owner/repo
+assert_count "present hold-for-review label performs zero creates" 0 'write route=managed-label-create-rest gh label create'
+
+: >"$CALL_LOG"
+_HOLD_FOR_REVIEW_LABEL_ENSURED=""
+TEST_INVENTORY_RC=1
+if ensure_hold_for_review_label_exists owner/repo; then
+	fail "hold-for-review inventory failure propagates" "expected non-zero status"
+else
+	pass "hold-for-review inventory failure propagates"
+fi
+TEST_INVENTORY_RC=0
+TEST_WRITE_RC=1
+TEST_LABEL_SNAPSHOT='origin:interactive'
+if ensure_hold_for_review_label_exists owner/repo; then
+	fail "hold-for-review create failure propagates" "expected non-zero status"
+else
+	pass "hold-for-review create failure propagates"
+fi
+TEST_WRITE_RC=0
+ensure_hold_for_review_label_exists owner/repo
+assert_count "failed hold-for-review provisioning is not cached" 2 'gh label create hold-for-review --repo owner/repo'
+
 # Failed inventory is fail-closed: do not fan out speculative writes or cache.
 : >"$CALL_LOG"
 _ORIGIN_LABELS_ENSURED=""

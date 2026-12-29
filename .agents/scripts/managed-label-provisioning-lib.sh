@@ -38,11 +38,15 @@ _MANAGED_APPROVAL_ISSUE_LABEL_SPECS=(
 	"${_MANAGED_NO_AUTO_DISPATCH_LABEL_SPECS[@]}"
 )
 
+_MANAGED_HOLD_FOR_REVIEW_LABEL_SPECS=(
+	"hold-for-review" "Opt-out: block issue auto-dispatch or PR auto-merge for maintainer review" "E4007C"
+)
+
 # GH#36292: signed release requests put a hold on the PR and an approval-only,
 # never-dispatched issue. Managed package repos need not carry system labels.
 _MANAGED_RELEASE_APPROVAL_LABEL_SPECS=(
 	"release-approval-required" "Publication requires signed exact-head release approval" "B60205"
-	"hold-for-review" "Opt-out: block issue auto-dispatch or PR auto-merge for maintainer review" "E4007C"
+	"${_MANAGED_HOLD_FOR_REVIEW_LABEL_SPECS[@]}"
 	"${_MANAGED_NO_AUTO_DISPATCH_LABEL_SPECS[@]}"
 )
 
@@ -179,4 +183,13 @@ managed_labels_ensure_planning_pr_set() {
 	managed_labels_ensure_specs "$repo" "$inventory_runner" "$create_runner" \
 		"${_MANAGED_PLANNING_PR_LABEL_SPECS[@]}"
 	return $?
+}
+
+managed_labels_ensure_hold_for_review() {
+	local repo="$1"
+	local inventory_runner="$2"
+	local create_runner="$3"
+	managed_labels_ensure_specs "$repo" "$inventory_runner" "$create_runner" \
+		"${_MANAGED_HOLD_FOR_REVIEW_LABEL_SPECS[@]}" || return 1
+	return 0
 }
