@@ -53,20 +53,29 @@ def workspace_pattern(line):
 
 
 def workspace_patterns(config):
-    """Parse only the supported YAML packages block, not unrelated settings."""
+    """Parse only the supported YAML packages block, not unrelated settings.
+
+    A settings-only pnpm-workspace.yaml (no packages: key) is valid for a
+    single-package pnpm project (GH#43813) and yields no extra patterns; an
+    empty or inline/flow packages: declaration still fails closed.
+    """
     patterns = []
+    saw_packages = False
     section = False
     for line in config.decode("utf-8").splitlines():
-        if line == "packages:":
+        if re.fullmatch(r"packages:[ \t]*(?:#.*)?", line):
+            saw_packages = True
             section = True
             continue
+        if re.match(r"packages:", line):
+            raise Rejected("unsupported-workspace-pattern")
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         if section and not line.startswith(" "):
             section = False
         if section:
             patterns.append(workspace_pattern(line))
-    if not patterns:
+    if saw_packages and not patterns:
         raise Rejected("unsupported-workspace-pattern")
     return patterns
 
