@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.489] - 2026-12-29
+
+### Fixed
+
+- provision hold-for-review label before creating held PRs (#43817)
+- support settings-only pnpm-workspace.yaml (#43815)
+
 ## [3.39.488] - 2026-12-28
 
 ### Changed
