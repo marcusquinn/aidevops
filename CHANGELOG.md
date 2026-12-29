@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.491] - 2026-12-29
+
+### Added
+
+- Refresh managed chat services when idle and retain room sessions (#43833)
+
+### Changed
+
+- Maintenance: restrict canary shell changes to tested version metadata (#43829)
+
+### Fixed
+
+- restore Tier 3 line budget (GH#43825) (#43826)
+
 ## [3.39.490] - 2026-12-29
 
 ### Fixed
