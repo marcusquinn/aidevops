@@ -23,6 +23,7 @@ import { GitInfoCache, PresencePublisher, workerContext } from "./session-bus-pr
 import { OverlapNotifier } from "./session-bus-overlap.mjs";
 import { assertReplySlot, reserveReplySlot, withoutReserved } from "./session-bus-replies.mjs";
 import { resolveSender, senderIdentity } from "./session-bus-sender.mjs";
+import { applyRootInfo, archiveFlag } from "./session-bus-archive.mjs";
 import {
   applyEvent,
   isSessionInfoEvent,
@@ -121,9 +122,7 @@ class SessionBus {
   // -------------------------------------------------------------------------
 
   updateRootInfo(info) {
-    const state = this.state(info.id);
-    if (typeof info.title === "string") state.title = info.title;
-    if (info.directory) state.directory = info.directory;
+    applyRootInfo(this.state(info.id), info);
   }
 
   isRoot(sessionID, info = null) {
@@ -202,7 +201,8 @@ class SessionBus {
     if (!(await this.isRoot(sessionID, info))) return;
     releaseStandbySession(this.root, sessionID);
     const state = this.state(sessionID);
-    this.schedulePresence(state, applyEvent(state, type, props, this.now()));
+    const urgent = applyEvent(state, type, props, this.now());
+    this.schedulePresence(state, urgent || archiveFlag(info) !== undefined);
     this.syncShellTimer();
     if (state.status === "idle" && isStatusEvent(type)) await this.onIdle(sessionID);
   }
@@ -226,6 +226,7 @@ class SessionBus {
    */
   turnStarted(sessionID) {
     const state = this.sessions.get(sessionID);
+    if (state) state.archived = false;
     if (state?.wakePending) rememberTurn(state, {}, this.now());
   }
 
@@ -309,6 +310,7 @@ class SessionBus {
     try {
       this.reconcileShells();
       if (!this.wakeable) return;
+      this.refreshArchive?.();
       await pollInboxes(this);
       this.overlap.recheck(this);
     } catch (error) {

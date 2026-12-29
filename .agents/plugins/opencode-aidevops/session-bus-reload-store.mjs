@@ -41,6 +41,7 @@ export function snapshotState(sessionID, state, defaultDir, now) {
     title: String(state.title ?? ""),
     directory: state.directory || defaultDir || "",
     status: state.status,
+    archived: state.archived === true,
     task: String(state.task ?? ""),
     agent: String(state.agent ?? ""),
     model: cloneOptional(state.model),
