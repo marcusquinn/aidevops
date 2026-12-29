@@ -21,6 +21,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { socketParent } from "./source-socket-fixture.mjs";
 
 import {
   SOURCE_ACCESS_REASON,
@@ -609,8 +610,7 @@ async function checkSignedManifest(inLinkedWorktree, bound = false, atomic = fal
     let proposal;
     let proposalId;
     if (bound) {
-      // Keep the context socket below sun_path under a disposable validator HOME.
-      runtimeRoot = mkdtempSync(join(process.env.AIDEVOPS_VALIDATION_ROOT ? homedir() : tempParent, "b"));
+      runtimeRoot = mkdtempSync(join(socketParent(), "b"));
       const ownerScripts = join(root, "owner-scripts");
       mkdirSync(ownerScripts);
       writeFileSync(join(ownerScripts, "worktree-helper.sh"), '#!/bin/sh\nprintf "VERIFIED\\n"\n', { mode: 0o700 });

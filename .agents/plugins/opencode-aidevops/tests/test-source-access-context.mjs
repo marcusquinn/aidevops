@@ -10,6 +10,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { socketParent } from "./source-socket-fixture.mjs";
 import { createSourceAccessRuntime } from "../source-access-runtime.mjs";
 import { createShellEnvHook } from "../shell-env.mjs";
 import { canonicalReceiptPayload, sourceAccessBrokerMatches } from "../source-access-approval.mjs";
@@ -133,12 +134,6 @@ function contextRoundTrip(socketPath, query) {
       try { resolve(JSON.parse(result)); } catch (error) { reject(error); }
     });
   });
-}
-
-// The validator's private HOME is already scratch. Nesting another workspace
-// below it exceeds the kernel's Unix socket path limit on macOS.
-function socketParent() {
-  return process.env.AIDEVOPS_VALIDATION_ROOT ? homedir() : join(homedir(), ".aidevops", ".agent-workspace", "tmp");
 }
 
 test("source context transport returns only bounded metadata and sanitized failure", async () => {
