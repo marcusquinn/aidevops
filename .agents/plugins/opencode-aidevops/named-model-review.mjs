@@ -24,13 +24,27 @@ function readNamedModelPrompt(agentsDir) {
   }
 }
 
+// GH#43824: an upgrade can load the last generated Markdown before the
+// generator cleans it. Require both the marker and the exact reader body;
+// a matching name, description or tool set alone never conveys ownership.
+export function generatedPromptReader(profile, name) {
+  if (profile?.disable || typeof profile?.prompt !== "string") return false;
+  const reader = `**MANDATORY**: Your first action MUST be to read ~/.aidevops/agents/prompts/${name}.md and follow ALL rules within it.`;
+  return profile.prompt.trim().replaceAll("\r\n", "\n") === `<!-- aidevops:generated-subagent -->\n\n${reader}`;
+}
+
 // Existing user profiles (including disable:true) retain ownership of the name.
 // No model is set here: the plugin applies the validated pin per request.
 export function registerNamedModelReview(config, agentsDir, state) {
-  if (state && state.namedModelReview !== config.agent?.[NAMED_MODEL_REVIEW]) {
+  const existing = config.agent?.[NAMED_MODEL_REVIEW];
+  if (existing && existing === state?.namedModelReview) return 0;
+  const stale = generatedPromptReader(existing, NAMED_MODEL_REVIEW);
+  if (state) {
     delete state.namedModelReview;
+    state.userNamedModelReview = Boolean(existing && !stale && !existing.disable);
   }
-  if (config.agent?.[NAMED_MODEL_REVIEW]) return 0;
+  if (existing && !stale) return 0;
+  if (stale) delete config.agent[NAMED_MODEL_REVIEW];
   const prompt = readNamedModelPrompt(agentsDir);
   if (!prompt) return 0; // Missing canonical guidance must not create an unbounded reviewer.
   config.agent ||= {};
@@ -122,6 +136,7 @@ async function parentCappedVariant(context, sessionID, model, variant) {
 }
 
 export async function routeNamedModelMessage(context, output) {
+  if (!context.agentRoutingState?.namedModelReview) throw unavailable("managed profile not registered");
   const message = output.message;
   const request = parseNamedModelRequest(context.messageText(output.parts));
   const route = await resolveNamedModelRoute(context, request);

@@ -78,6 +78,26 @@ test("registers a tool-free, pinned named-model profile once and respects user o
   assert.equal(registerNamedModelReview({ agent: {} }, "/nonexistent", {}), 0);
 });
 
+test("stale generated prompt readers cannot grant tools or bypass named routing", async (t) => {
+  const { hooks, state } = fixture(t);
+  const name = "named-model-review";
+  const prompt = `<!-- aidevops:generated-subagent -->\n\n**MANDATORY**: Your first action MUST be to read ~/.aidevops/agents/prompts/${name}.md and follow ALL rules within it.`;
+  const config = { agent: { [name]: { prompt, tools: { read: true, bash: true } } } };
+  registerAgents(config, agentsDir, routing, state);
+  assert.deepEqual(config.agent[name].tools, { "*": false });
+  assert.deepEqual(config.agent[name].permission, { "*": "deny" });
+  const output = message(request());
+  await hooks.chatMessage({}, output);
+  assert.equal(output.message.model.modelID, "claude-fable-5-2");
+  registerNamedModelReview({ agent: {} }, "/nonexistent", state);
+  await assert.rejects(hooks.chatMessage({}, message(request())), /Named model route unavailable/);
+  const custom = { prompt: `${prompt}\nCustom instructions`, model: "example/personal" };
+  config.agent[name] = custom;
+  assert.equal(registerNamedModelReview(config, agentsDir, state), 0);
+  assert.equal(config.agent[name], custom);
+  await assert.rejects(hooks.chatMessage({}, message(request())), /Named model route unavailable/);
+});
+
 test("envelope requires model and evidence and rejects malformed pins", () => {
   assert.equal(parseNamedModelRequest(`[effort:standard] ${request({ variant: "high" })}`).variant, "high");
   assert.throws(() => parseNamedModelRequest("review it"), /JSON evidence envelope/);
