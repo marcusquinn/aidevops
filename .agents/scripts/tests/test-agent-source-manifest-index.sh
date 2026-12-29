@@ -164,6 +164,74 @@ test_check_validates_capability_cardinality() {
 	return 0
 }
 
+test_local_refresh() (
+	set -e
+	export HOME="$TEST_HOME"
+	local agents="$HOME/.aidevops/agents" src="$HOME/private-pack/.agents"
+	local helper="$agents/scripts/agent-sources-helper.sh" dest="$agents/custom/private-pack"
+	local config="$HOME/.config/aidevops/agent-sources.json" other="$HOME/other/.agents"
+	local registry="$agents/agent-source-capabilities.toon" index="$agents/subagent-index.toon"
+	export AIDEVOPS_AGENTS_DIR="$HOME/.aidevops/runtime-bundles/test/agents"
+	mkdir -p "$other" "$HOME/bin"
+	printf '{"version":"1"}\n' >"$other/agent-pack.json"
+	printf 'old\n' >"$src/helper.sh"
+	"$helper" add "$HOME/other"
+	"$helper" sync
+	jq '.sources[] | select(.name=="other")' "$config" >"$HOME/other-before"
+	printf '{"version":"2"}\n' >"$other/agent-pack.json"
+	cp "$other/agent-pack.json" "$HOME/unpublished"
+	mkdir "$HOME/private-pack/.git" "$HOME/other/.git"
+	cat >"$HOME/bin/git" <<'SH'
+#!/bin/sh
+touch "$HOME/git-called"
+exit 1
+SH
+	chmod +x "$HOME/bin/git"
+	export PATH="$HOME/bin:$PATH"
+	mv "$src" "$HOME/pack-tree"
+	ln -s "$HOME/pack-tree" "$src"
+	printf 'new\n' >"$src/helper.sh"
+	touch -r "$dest/helper.sh" "$src/helper.sh"
+	sed 's/2.1.0/2.2.0/' "$dest/agent-pack.json" >"$src/agent-pack.json"
+	local -a refresh=("$helper" sync --local-only private-pack)
+	"${refresh[@]}"
+	diff -r "$HOME/pack-tree" "$dest"
+	cmp "$other/agent-pack.json" "$HOME/unpublished"
+	grep -q '"version":"1"' "$agents/custom/other/agent-pack.json"
+	jq '.sources[] | select(.name=="other")' "$config" | cmp - "$HOME/other-before"
+	local view
+	for view in "$registry" "$index"; do
+		grep -q '^private-pack,Private Ops Pack,2\.2\.0,' "$view"
+		grep -q '^other,other,1,' "$view"
+	done
+	cp "$config" "$HOME/before"
+	cp "$index" "$HOME/index-before"
+	"${refresh[@]}"
+	cmp "$index" "$HOME/index-before"
+	cmp "$config" "$HOME/before"
+	if "$helper" sync --local-only unknown 2>/dev/null; then return 1; fi
+	if "$helper" sync --local-only ../other 2>/dev/null; then return 1; fi
+	jq '.sources += [.sources[0]]' "$config" >"$HOME/duplicate.json"
+	if AIDEVOPS_AGENT_SOURCES_CONFIG="$HOME/duplicate.json" "${refresh[@]}" 2>/dev/null; then return 1; fi
+	rm "$src"
+	if "${refresh[@]}" 2>/dev/null; then return 1; fi
+	mkdir "$src"
+	if "${refresh[@]}" 2>/dev/null; then return 1; fi
+	rmdir "$src"
+	mv "$HOME/pack-tree" "$src"
+	diff -r "$src" "$dest"
+	sed 's/2.2.0/2.3.0/' "$dest/agent-pack.json" >"$src/agent-pack.json"
+	printf '#!/bin/sh\nexit 0\n' >"$HOME/bin/rsync"
+	chmod +x "$HOME/bin/rsync"
+	local output
+	if output=$("${refresh[@]}" 2>&1); then return 1; fi
+	[[ "$output" != *"2.3.0"* && ! -e "$HOME/git-called" ]]
+	cmp "$config" "$HOME/before"
+	cmp "$index" "$HOME/index-before"
+	grep -q '^private-pack,Private Ops Pack,2\.2\.0,' "$registry"
+	return 0
+)
+
 test_sync_without_node_fails_open() {
 	local path_without_node="$TEST_HOME/no-node-bin"
 	mkdir -p "$path_without_node"
@@ -215,6 +283,8 @@ main() {
 	test_subagent_index_includes_capability_registry
 	test_sync_resolves_relative_agents_dir
 	test_check_validates_capability_cardinality
+	test_local_refresh
+	print_result "local refresh verifies one deployed pack and preserves unrelated state" "$?"
 	test_sync_without_node_fails_open
 
 	echo ""
