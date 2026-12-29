@@ -1102,6 +1102,33 @@ _is_user_systemd_opencode_server_process() {
 	return 0
 }
 
+# GH#43855: a chat service is a permanent launchd job, not an abandoned
+# two-hour worker. Match only the main PID and the installed role launcher.
+# Neither an argv substring nor a child of the service inherits this exemption.
+_is_managed_chat_agent() {
+	local pid="$1" label="" profile="" role="" user_id=""
+	local pattern='^sh\.aidevops\.chat-agent-([a-z0-9][a-z0-9-]{0,40})-(bridge|server)$'
+	[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != 1 ]] || return 1
+	[[ "$(_process_guard_platform)" == Darwin && "$(_get_process_parent_pid "$pid")" == 1 ]] || return 1
+	user_id=$(id -u) || return 1
+	label=$(launchctl list 2>/dev/null | awk -v pid="$pid" 'NF == 3 && $1 == pid {print $3}') || return 1
+	[[ "$label" =~ $pattern ]] || return 1
+	profile="${BASH_REMATCH[1]}"
+	role="${BASH_REMATCH[2]}"
+	# Confirm the GUI domain, the exact /bin/bash helper invocation and PID
+	# together. Consume the whole output; never print the job environment.
+	launchctl print "gui/${user_id}/${label}" 2>/dev/null | awk \
+		-v pid="$pid" -v helper="$HOME/.aidevops/agents/scripts/chat-agent-helper.sh" \
+		-v role="run-${role}" -v profile="$profile" '
+		/^\tpid = [0-9]+$/ {owner = $3}
+		/^\targuments = \{$/ {inside = 1; next}
+		/^\t\}$/ {inside = 0}
+		inside {sub(/^[[:space:]]+/, ""); args[++n] = $0}
+		END {exit !(owner == pid && n == 4 && args[1] == "/bin/bash" &&
+		    args[2] == helper && args[3] == role && args[4] == profile)}' || return 1
+	return 0
+}
+
 #######################################
 # Describe the lifecycle owner that supersedes the generic runtime limit.
 # Arguments:
@@ -1129,6 +1156,10 @@ _runtime_management_owner() {
 	fi
 	if _is_managed_opencode_server_process "$pid"; then
 		printf '%s' "opencode-server-service"
+		return 0
+	fi
+	if _is_managed_chat_agent "$pid"; then
+		printf '%s' "chat-agent-service"
 		return 0
 	fi
 	if _is_registered_opencode_v2_service "$pid"; then
