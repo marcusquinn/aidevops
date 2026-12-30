@@ -473,9 +473,12 @@ _full_loop_release_prepare_new() {
 	export AIDEVOPS_RELEASE_SNAPSHOT_SHA AIDEVOPS_RELEASE_SNAPSHOT_BASE
 	export AIDEVOPS_RELEASE_SNAPSHOT_BASE_TAG AIDEVOPS_RELEASE_SNAPSHOT_BASE_OBJECT
 	phase_started=$(_full_loop_release_timing_start release-run-worktree-add)
-	# GH#41921: the preparation lifetime owner must equal the lane's `.executor`
-	# (this process, `$$`), so the tree drains exactly when the executor is proven
-	# dead rather than when the long-lived interactive session exits.
+	# GH#41921, GH#43883: verify cleanup scope before creating registered release
+	# trees even when invoked from a linked worktree, and bind lifetime to `$$`.
+	_full_loop_release_repo_in_cleanup_scope "$REPO_ROOT" "create release preparation worktree" || {
+		_full_loop_release_timing_finish release-run-worktree-add "$phase_started" failed
+		return 1
+	}
 	if ! AIDEVOPS_WORKTREE_CREATE_OWNER_PID="$$" \
 		worktree_create_registered "$REPO_ROOT" "$release_path" "$snapshot" --detach >/dev/null; then
 		_full_loop_release_timing_finish release-run-worktree-add "$phase_started" failed
@@ -1460,8 +1463,14 @@ REPO_ROOT=$(_full_loop_release_resolve_repo_root) || {
 _full_loop_release_declare_lifecycle_owner
 # GH#38741: read-only commands (sources, status) never need a control checkout;
 # status reads git refs/objects from REPO_ROOT. reap-stale reaps by itself.
-if [[ "${1:-}" != "sources" && "${1:-}" != "status" && "${1:-}" != "reap-stale" && -d "$REPO_ROOT/.git" ]] && ! _full_loop_release_prepare_control_worktree "$REPO_ROOT"; then
-	printf 'Cannot prepare a linked release control worktree.\n' >&2
-	exit 1
+if [[ "${1:-}" != "sources" && "${1:-}" != "status" && "${1:-}" != "reap-stale" ]]; then
+	if [[ -d "$REPO_ROOT/.git" ]]; then
+		if ! _full_loop_release_prepare_control_worktree "$REPO_ROOT"; then
+			printf 'Cannot prepare a linked release control worktree.\n' >&2
+			exit 1
+		fi
+	elif [[ -f "$REPO_ROOT/.git" ]] && ! _full_loop_release_is_manual_hold_command "${1:-}"; then
+		_full_loop_release_repo_in_cleanup_scope "$REPO_ROOT" || exit 1
+	fi
 fi
 main "$@"

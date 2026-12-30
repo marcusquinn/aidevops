@@ -548,6 +548,35 @@ else
 	fail "no cache advisory when capacity is available" "$HINT_OUT"
 fi
 
+# GH#43883: below-minimum refusal surfaces linked worktrees whose canonical repo
+# is outside repos.json cleanup scope with the --sync-only registration hint,
+# and clears once that repository is registered.
+mkdir -p "$TEST_ROOT/unreg-repo/.git/worktrees/aidevops-release-control-999" "$TEST_ROOT/unreg-wt-base/aidevops-release-control-999"
+printf 'gitdir: %s\n' "$TEST_ROOT/unreg-repo/.git/worktrees/aidevops-release-control-999" >"$TEST_ROOT/unreg-wt-base/aidevops-release-control-999/.git"
+printf '{"initialized_repos":[]}\n' >"$TEST_ROOT/unreg-repos.json"
+UNREG_HINT_OUT=$(AIDEVOPS_WORKTREE_BASE_DIR="$TEST_ROOT/unreg-wt-base" AIDEVOPS_REPOS_JSON="$TEST_ROOT/unreg-repos.json" \
+	AIDEVOPS_DISK_CACHE_HINT=0 DF_TOTAL_KB=209715200 DF_AVAILABLE_KB=4194304 \
+	PATH="$TEST_ROOT/bin:$(dirname "$REAL_AWK"):/usr/bin:/bin" \
+	bash -c 'source "$1"; rc=0; aidevops_worktree_capacity_check "$2" || rc=$?; printf "RC=%s REASON=%s\n" "$rc" "$AIDEVOPS_DISK_CAPACITY_REASON"; aidevops_disk_capacity_reclaim_hint' _ "$SCRIPT_DIR/../disk-capacity-lib.sh" "$TEST_ROOT/existing")
+UNREG_REAL_REPO=$(cd "$TEST_ROOT/unreg-repo" && pwd -P)
+if [[ "$UNREG_HINT_OUT" == *"RC=1 REASON=below-minimum-kb"* &&
+	"$UNREG_HINT_OUT" == *"1 linked worktree(s) in ${TEST_ROOT}/unreg-wt-base"* &&
+	"$UNREG_HINT_OUT" == *"aidevops repos add ${UNREG_REAL_REPO} --sync-only"* ]]; then
+	pass "below-minimum refusal surfaces unregistered worktrees with --sync-only hint (GH#43883)"
+else
+	fail "below-minimum refusal surfaces unregistered worktrees with --sync-only hint (GH#43883)" "$UNREG_HINT_OUT"
+fi
+printf '{"initialized_repos":[{"slug":"test/unreg","path":"%s","pulse":false,"maintenance":false,"local_only":false}]}\n' "$UNREG_REAL_REPO" >"$TEST_ROOT/unreg-repos.json"
+REG_HINT_OUT=$(AIDEVOPS_WORKTREE_BASE_DIR="$TEST_ROOT/unreg-wt-base" AIDEVOPS_REPOS_JSON="$TEST_ROOT/unreg-repos.json" \
+	AIDEVOPS_DISK_CACHE_HINT=0 DF_TOTAL_KB=209715200 DF_AVAILABLE_KB=4194304 \
+	PATH="$TEST_ROOT/bin:$(dirname "$REAL_AWK"):/usr/bin:/bin" \
+	bash -c 'source "$1"; rc=0; aidevops_worktree_capacity_check "$2" || rc=$?; printf "RC=%s REASON=%s\n" "$rc" "$AIDEVOPS_DISK_CAPACITY_REASON"; aidevops_disk_capacity_reclaim_hint' _ "$SCRIPT_DIR/../disk-capacity-lib.sh" "$TEST_ROOT/existing")
+if [[ "$REG_HINT_OUT" == *"RC=1 REASON=below-minimum-kb"* && "$REG_HINT_OUT" != *"outside ${TEST_ROOT}/unreg-repos.json cleanup scope"* ]]; then
+	pass "registered --sync-only repository is omitted from unregistered worktree advisory (GH#43883)"
+else
+	fail "registered --sync-only repository is omitted from unregistered worktree advisory (GH#43883)" "$REG_HINT_OUT"
+fi
+
 # GH#41728: reclaim idle-window mode. Pressure needs positive evidence; an
 # unmeasured capacity never shortens the windows.
 run_reclaim_mode() {

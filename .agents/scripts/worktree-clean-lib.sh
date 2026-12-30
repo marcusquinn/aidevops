@@ -102,12 +102,21 @@ cmd_clean() {
 		IFS= read -r reply || return 1
 		[[ "$reply" =~ ^[Yy]([Ee][Ss])?$ ]] || return 0
 	fi
-	if ! "$python" -E -s -B "$registry" --state-dir "$state_dir" cleanup \
+	local repos_cfg="${AIDEVOPS_REPOS_JSON:-${HOME}/.config/aidevops/repos.json}"
+	local cleanup_out=""
+	if ! cleanup_out=$("$python" -E -s -B "$registry" --state-dir "$state_dir" cleanup \
 		--repository "$main_worktree_path" --budget-seconds "$budget" \
-		--repos-config "${AIDEVOPS_REPOS_JSON:-${HOME}/.config/aidevops/repos.json}" \
-		--output-root "${AIDEVOPS_WORKTREE_ARCHIVE_ROOT:-${HOME}/.aidevops/recovery/archives}" >&2; then
-		printf 'Registry cleanup failed; check lifecycle state and repository maintenance configuration.\n' >&2
+		--repos-config "$repos_cfg" \
+		--output-root "${AIDEVOPS_WORKTREE_ARCHIVE_ROOT:-${HOME}/.aidevops/recovery/archives}" 2>&1); then
+		[[ -n "$cleanup_out" ]] && printf '%s\n' "$cleanup_out" >&2
+		if [[ "$cleanup_out" == *"repository-not-in-cleanup-scope"* ]]; then
+			printf 'Repository %s is outside %s cleanup scope; register with: aidevops repos add %s --sync-only (writes pulse: false, maintenance: false), then retry cleanup.\n' \
+				"$main_worktree_path" "$repos_cfg" "$main_worktree_path" >&2
+		else
+			printf 'Registry cleanup failed; check lifecycle state and repository maintenance configuration.\n' >&2
+		fi
 		return 1
 	fi
+	[[ -n "$cleanup_out" ]] && printf '%s\n' "$cleanup_out" >&2
 	return 0
 }

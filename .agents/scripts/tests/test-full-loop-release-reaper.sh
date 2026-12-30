@@ -465,6 +465,55 @@ EOF
 fi
 check "reap-stale end-to-end fails fast unregistered and retires control/verifier/reconcile under --sync-only (GH#42961)" "$e2e_reap_ok"
 
+# 14. GH#43883: mutating release commands invoked from a linked worktree of an
+# unregistered repository must still refuse creation with --sync-only guidance,
+# and worktree-helper.sh clean --auto --capacity must surface --sync-only on
+# repository-not-in-cleanup-scope.
+linked_scope_ok="false"
+if (
+	LW_ROOT=$(cd -- "$ROOT" && pwd -P)/linked-scope
+	LW_HOME="$LW_ROOT/home"
+	LW_REPO="$LW_ROOT/aidevops"
+	LW_TREE="$LW_ROOT/worktrees/linked-wt"
+	LW_BASE="$LW_ROOT/worktrees"
+	LW_STATE="$LW_ROOT/lifecycle-state"
+	LW_ARCHIVE="$LW_ROOT/archives"
+	mkdir -p "$LW_HOME/.config/aidevops" "$LW_BASE" "$LW_ARCHIVE"
+	chmod 0700 "$LW_ARCHIVE"
+	git -c init.defaultBranch=main init -q "$LW_REPO"
+	mkdir -p "$LW_REPO/.agents/scripts"
+	: >"$LW_REPO/aidevops.sh"
+	: >"$LW_REPO/.agents/scripts/version-manager.sh"
+	git -C "$LW_REPO" add aidevops.sh .agents/scripts/version-manager.sh
+	git -C "$LW_REPO" -c user.name=reaper-test -c user.email=reaper-test@example.invalid commit -q -m init
+	git -C "$LW_REPO" worktree add -q -b test-linked "$LW_TREE" HEAD
+
+	export HOME="$LW_HOME"
+	export AIDEVOPS_LIFECYCLE_DISABLED=0
+	export AIDEVOPS_PRIVATE_WORKLOAD=0
+	export AIDEVOPS_LIFECYCLE_STATE_DIR="$LW_STATE"
+	export AIDEVOPS_WORKTREE_BASE_DIR="$LW_BASE"
+	export AIDEVOPS_WORKTREE_ARCHIVE_ROOT="$LW_ARCHIVE"
+	export AIDEVOPS_REPOS_JSON="$LW_HOME/.config/aidevops/repos.json"
+	printf '{"initialized_repos":[]}\n' >"$AIDEVOPS_REPOS_JSON"
+	python3 -E -s -B "$SCRIPT_DIR/../worker-lifecycle/worker-registry.py" --state-dir "$LW_STATE" init >/dev/null
+
+	cd "$LW_TREE"
+	rel_rc=0
+	rel_out=$(bash "$SCRIPT_DIR/full-loop-release-helper.sh" patch 123 2>&1) || rel_rc=$?
+	clean_rc=0
+	clean_out=$(bash "$SCRIPT_DIR/worktree-helper.sh" clean --auto --capacity 2>&1) || clean_rc=$?
+	[[ "$rel_rc" -ne 0 ]] &&
+		[[ "$rel_out" == *"aidevops repos add ${LW_REPO} --sync-only"* ]] &&
+		! compgen -G "$LW_BASE/aidevops-release-*" >/dev/null &&
+		[[ "$clean_rc" -ne 0 ]] &&
+		[[ "$clean_out" == *"repository-not-in-cleanup-scope"* ]] &&
+		[[ "$clean_out" == *"aidevops repos add ${LW_REPO} --sync-only"* ]]
+); then
+	linked_scope_ok="true"
+fi
+check "linked-worktree release creation refuses unregistered repo and cmd_clean prints --sync-only hint (GH#43883)" "$linked_scope_ok"
+
 if [[ "$FAILURES" -ne 0 ]]; then
 	printf '%s failure(s)\n' "$FAILURES"
 	exit 1
