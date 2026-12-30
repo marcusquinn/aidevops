@@ -208,12 +208,44 @@ _merge_is_trusted_issue_sync_pr() {
 	return $?
 }
 
+# GH#43884: exact-head authenticity proof for a non-Dependabot dependency bot
+# configured in maintainer-local repos.json (`trusted_dependency_bots`,
+# GH#39280). Grants no zero-crypto merge authority: callers still require
+# current-head V2 PR maintainer crypto-approval and preserve every live
+# NMR/hold gate (GH#17671).
+_merge_is_authentic_configured_dependency_bot_pr() {
+	local pr_number="$1"
+	local repo="$2"
+	local pr_author="$3"
+	local expected_head_sha="$4"
+	local bot_slug=""
+
+	[[ -n "$expected_head_sha" ]] || return 1
+	declare -F _trusted_dependency_bot_for_author >/dev/null 2>&1 || return 1
+	declare -F _is_authentic_dependency_bot_pr >/dev/null 2>&1 || return 1
+	#aidevops:trust-boundary GH#43884/GH#39280 -- maintainer-local repos.json
+	# allowlist + exact-head GraphQL Bot identity, same-repository head, and
+	# commit-authorship proof.
+	bot_slug=$(_trusted_dependency_bot_for_author "$pr_author" "$repo") || return 1
+	_is_authentic_dependency_bot_pr "$pr_number" "$repo" "$pr_author" "$expected_head_sha" "$bot_slug"
+	return $?
+}
+
 # Returns 0 for live admin/maintain/write authority, 1 for a confirmed external
 # author, 2 when GitHub cannot provide a trustworthy verdict, or 75 on deferral.
 _merge_author_has_write_authority() {
 	local author="$1"
 	local repo="$2"
 	local permission="" merge_read_timeout=""
+	#aidevops:trust-boundary GH#43884 -- GitHub App identities are not user
+	# collaborators. Classify both GraphQL (`app/<slug>`) and REST (`<slug>[bot]`)
+	# bot logins as confirmed non-collaborators before API lookup so a malformed
+	# `app/<slug>` REST route never fails closed as a lookup error (parity with
+	# pulse-merge-author-checks.sh). Grants zero trust: exact-head proof and
+	# maintainer approval gates still apply.
+	case "$author" in
+	app/* | *'[bot]') return 1 ;;
+	esac
 	# GH#38535: resolve before the local shadows the sourced generic default.
 	merge_read_timeout=$(_flm_merge_read_timeout)
 	local AIDEVOPS_GH_READ_TIMEOUT="$merge_read_timeout"
@@ -488,8 +520,11 @@ _merge_collect_external_authority_gaps() {
 		return 0
 	fi
 	if [[ -z "$issue_numbers" ]]; then
-		print_error "Merge blocked: external/fork PR #${pr_number} has no linked issue"
-		return 1
+		if [[ "$is_fork" == "true" ]] ||
+			! _merge_is_authentic_configured_dependency_bot_pr "$pr_number" "$repo" "$pr_author" "$current_head_sha"; then
+			print_error "Merge blocked: external/fork PR #${pr_number} has no linked issue"
+			return 1
+		fi
 	fi
 	FULL_LOOP_EXTERNAL_AUTHORITY_APPROVAL_TARGETS+=("pr:${pr_number}")
 	# GH#38007: `approve pr` clears the live label, so a held PR is always a target.

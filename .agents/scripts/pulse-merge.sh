@@ -543,8 +543,8 @@ _pm_gate_route_ineligible_author() {
 }
 
 _pm_gate_repository_and_issue() {
-	local pr_number="$1" repo_slug="$2" linked_issue="$3" expected_head_sha="$4" trusted_issue_sync="$5"
-	local issue_labels="" pr_labels_for_ext="" ext_linked_for_log="" li_api=""
+	local pr_number="$1" repo_slug="$2" linked_issue="$3" expected_head_sha="$4" trusted_issue_sync="$5" pr_author="${6:-}"
+	local issue_labels="" pr_labels_for_ext="" ext_linked_for_log="" li_api="" dep_bot_slug="" authentic_dep_bot=0
 	if check_pr_modifies_workflows "$pr_number" "$repo_slug" 2>/dev/null && ! check_gh_workflow_scope 2>/dev/null; then
 		echo "[pulse-wrapper] Merge pass: skipping PR #${pr_number} in ${repo_slug} — modifies workflow files but token lacks workflow scope" >>"$LOGFILE"
 		return 1
@@ -559,14 +559,25 @@ _pm_gate_repository_and_issue() {
 	fi
 	pr_labels_for_ext=$(gh_pr_view "$pr_number" --repo "$repo_slug" --json labels --jq '[.labels[].name] | join(",")' 2>/dev/null) || pr_labels_for_ext=""
 	if [[ "$trusted_issue_sync" -eq 0 && "$pr_labels_for_ext" == *"external-contributor"* ]]; then
-		_external_pr_has_linked_issue "$pr_number" "$repo_slug" || {
-			echo "[pulse-wrapper] Merge pass: skipping PR #${pr_number} in ${repo_slug} — external-contributor PR has no linked issue (t1958)" >>"$LOGFILE"
-			return 1
-		}
-		if ! _external_pr_linked_issue_crypto_approved "$pr_number" "$repo_slug"; then
-			ext_linked_for_log=$(_extract_linked_issue "$pr_number" "$repo_slug" 2>/dev/null) || ext_linked_for_log="unknown"
-			echo "[pulse-wrapper] Merge pass: skipping PR #${pr_number} in ${repo_slug} — external-contributor PR linked issue #${ext_linked_for_log} lacks crypto approval (t1958)" >>"$LOGFILE"
-			return 1
+		# #aidevops:trust-boundary GH#43884/GH#39280 — a configured exact-head
+		# authentic dependency bot PR has no linked issue; exempt it only from the
+		# linked-issue checks while keeping exact-head V2 PR crypto-approval below.
+		if [[ -n "$pr_author" ]] && declare -F _trusted_dependency_bot_for_author >/dev/null 2>&1 &&
+			declare -F _is_authentic_dependency_bot_pr >/dev/null 2>&1 &&
+			dep_bot_slug=$(_trusted_dependency_bot_for_author "$pr_author" "$repo_slug") &&
+			_is_authentic_dependency_bot_pr "$pr_number" "$repo_slug" "$pr_author" "$expected_head_sha" "$dep_bot_slug"; then
+			authentic_dep_bot=1
+		fi
+		if [[ "$authentic_dep_bot" -eq 0 ]]; then
+			_external_pr_has_linked_issue "$pr_number" "$repo_slug" || {
+				echo "[pulse-wrapper] Merge pass: skipping PR #${pr_number} in ${repo_slug} — external-contributor PR has no linked issue (t1958)" >>"$LOGFILE"
+				return 1
+			}
+			if ! _external_pr_linked_issue_crypto_approved "$pr_number" "$repo_slug"; then
+				ext_linked_for_log=$(_extract_linked_issue "$pr_number" "$repo_slug" 2>/dev/null) || ext_linked_for_log="unknown"
+				echo "[pulse-wrapper] Merge pass: skipping PR #${pr_number} in ${repo_slug} — external-contributor PR linked issue #${ext_linked_for_log} lacks crypto approval (t1958)" >>"$LOGFILE"
+				return 1
+			fi
 		fi
 		_external_pr_current_head_crypto_approved "$pr_number" "$repo_slug" "$expected_head_sha" || {
 			echo "[pulse-wrapper] Merge pass: skipping PR #${pr_number} in ${repo_slug} — external-contributor PR lacks V2 crypto approval for current head" >>"$LOGFILE"
@@ -728,7 +739,7 @@ _check_pr_merge_gates() {
 		"$review_gate_mode" "$changes_requested" "$ci_rebase_only" "$ci_repair_only" || return 1
 	_pm_gate_author_trust "$pr_number" "$repo_slug" "$pr_author" "$expected_head_sha" \
 		trusted_issue_sync author_permission || return 1
-	_pm_gate_repository_and_issue "$pr_number" "$repo_slug" "$linked_issue" "$expected_head_sha" "$trusted_issue_sync" || return 1
+	_pm_gate_repository_and_issue "$pr_number" "$repo_slug" "$linked_issue" "$expected_head_sha" "$trusted_issue_sync" "$pr_author" || return 1
 	_pm_gate_origin_authority "$pr_number" "$repo_slug" "$linked_issue" "$pr_author" \
 		"$trusted_issue_sync" "$author_permission" || return 1
 	# Creation wrappers are not final authority. Check before merge or repair,
