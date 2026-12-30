@@ -94,6 +94,7 @@ load_functions() {
 	extract_function _merge_author_has_write_authority
 	extract_function _flm_merge_read_timeout
 	extract_function _merge_is_trusted_issue_sync_pr
+	extract_function _merge_is_authentic_configured_dependency_bot_pr
 	extract_function _merge_collect_linked_issue_authority_gaps
 	extract_function _merge_report_author_lookup_failure
 	extract_function _merge_pr_label_holds_clear
@@ -508,6 +509,83 @@ test_trusted_dependabot_authority() {
 	else
 		print_result "trusted Dependabot linked-issue NMR blocks before crypto" 1 "unexpected crypto verification"
 	fi
+	return 0
+}
+
+test_configured_dependency_bot_authority() {
+	local dep_repos="${TEST_ROOT}/dep-bot-repos.json"
+	printf '%s\n' '{"initialized_repos":[{"slug":"owner/repo","trusted_dependency_bots":["acme-renovate"]}]}' >"$dep_repos"
+
+	# Source the real repos.json allowlist resolver while stubbing only the
+	# exact-head GraphQL authenticity probe so all cases remain offline.
+	# shellcheck source=../trusted-dependabot-lib.sh
+	source "${SCRIPT_DIR}/../trusted-dependabot-lib.sh"
+	local dep_bot_authentic=0
+	_is_authentic_dependency_bot_pr() {
+		[[ "$dep_bot_authentic" -eq 1 && "$5" == "acme-renovate" && "$4" == "head-current" ]]
+		return $?
+	}
+	local AIDEVOPS_REPOS_JSON="$dep_repos"
+	export AIDEVOPS_REPOS_JSON
+
+	# 1. Configured Renovate App with authentic exact-head commits and V2 PR approval
+	# passes without a linked issue and never fails on collaborator permission lookup.
+	reset_fixture
+	set_pr_fixture 'app/acme-renovate' '[]' false '[]' 'Renovate dependency update'
+	FIXTURE_PERMISSION_FAIL=1
+	FIXTURE_PR_APPROVED=1
+	dep_bot_authentic=1
+	expect_guard_result "configured Renovate App with exact-head V2 PR approval passes without linked issue (GH#43884)" 0
+
+	# 2. Same PR without V2 PR approval blocks merge and reports pr:900 (never permission lookup error).
+	reset_fixture
+	set_pr_fixture 'app/acme-renovate' '[]' false '[]' 'Renovate dependency update'
+	FIXTURE_PERMISSION_FAIL=1
+	FIXTURE_PR_APPROVED=0
+	dep_bot_authentic=1
+	local unapproved_out="" unapproved_rc=0
+	unapproved_out=$(_merge_guard_admin_merge_maintainer_review 900 owner/repo head-current 2>&1) || unapproved_rc=$?
+	if [[ "$unapproved_rc" -eq 1 && "$unapproved_out" == *"lacks V2 merge authority for the current head"* &&
+		"$unapproved_out" != *"unable to verify live repository permission"* ]]; then
+		print_result "configured Renovate App without V2 approval requires exact-head PR approval without lookup error" 0
+	else
+		print_result "configured Renovate App without V2 approval requires exact-head PR approval without lookup error" 1 "rc=$unapproved_rc out=$unapproved_out"
+	fi
+
+	# 3. Unlisted Renovate App stays refused (no linked issue, never bypasses).
+	reset_fixture
+	set_pr_fixture 'app/other-renovate' '[]' false '[]' 'Unlisted Renovate update'
+	FIXTURE_PERMISSION_FAIL=1
+	FIXTURE_PR_APPROVED=1
+	dep_bot_authentic=1
+	expect_guard_result "unlisted Renovate App remains refused without linked issue" 1
+
+	# 4. Fork head from configured Renovate App stays refused.
+	reset_fixture
+	set_pr_fixture 'app/acme-renovate' '[]' true '[]' 'Fork Renovate update'
+	FIXTURE_PERMISSION_FAIL=1
+	FIXTURE_PR_APPROVED=1
+	dep_bot_authentic=1
+	expect_guard_result "fork head from configured Renovate App remains refused" 1
+
+	# 5. Head with non-bot commit (authenticity fails) stays refused.
+	reset_fixture
+	set_pr_fixture 'app/acme-renovate' '[]' false '[]' 'Tampered Renovate update'
+	FIXTURE_PERMISSION_FAIL=1
+	FIXTURE_PR_APPROVED=1
+	dep_bot_authentic=0
+	expect_guard_result "configured Renovate App with non-bot commit remains refused" 1
+
+	# 6. Live PR needs-maintainer-review still blocks configured Renovate App.
+	reset_fixture
+	set_pr_fixture 'app/acme-renovate' '[{"name":"needs-maintainer-review"}]' false '[]' 'Held Renovate update'
+	FIXTURE_PERMISSION_FAIL=1
+	FIXTURE_PR_APPROVED=1
+	dep_bot_authentic=1
+	expect_guard_result "live PR NMR still blocks configured Renovate App" 1
+
+	unset -f _trusted_dependency_bot_repos_json _trusted_dependency_bot_slug _trusted_dependency_bot_for_author _is_authentic_dependency_bot_pr _is_authentic_dependabot_pr _trusted_dependabot_snapshot_is_authentic
+	unset _TRUSTED_DEPENDABOT_LIB_LOADED AIDEVOPS_REPOS_JSON
 	return 0
 }
 
@@ -1528,6 +1606,7 @@ main() {
 	test_slow_gate_admission_reads
 	test_trusted_issue_sync_authority
 	test_trusted_dependabot_authority
+	test_configured_dependency_bot_authority
 	test_interactive_merge_preference || return 1
 	test_authority_guard
 	test_cross_repo_closing_references
