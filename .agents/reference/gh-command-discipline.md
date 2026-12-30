@@ -116,9 +116,11 @@ their existing behavior.
   use a digest suffix to fit GitHub's label limit.
   On `opened`, triage fills missing fields from a complete footer or explicit
   `Reporter harness: Claude Code` and `Reporter model: <id>` lines in unsigned
-  reports. External reports can only select known harnesses and catalogued
-  models. Missing evidence stays unlabelled. Edits, reopens and later worker
-  assignments do not reattribute issues.
+  reports. External reports can only provision known harnesses, catalogued or
+  routed models, and bounded known model-family versions (or reuse
+  already-provisioned `creator-model:` labels). Missing evidence stays
+  unlabelled. Edits, reopens and later worker assignments do not reattribute
+  issues.
 - Explicit bounded publication uses `gh-write-helper.sh batch MANIFEST.json`.
   The owner-only manifest and every body file must live under
   `AIDEVOPS_TEMP_DIR`. Schema `aidevops.github-write-batch/v1` accepts 1-10

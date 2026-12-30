@@ -82,14 +82,18 @@ const run = new (Object.getPrototypeOf(async function () {}).constructor)('conte
 const signed = 'Report\n\n<!-- aidevops:origin:interactive -->\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v3.39.0 plugin for [OpenCode](https://opencode.ai)';
 
 async function scenario(name, {repo = 'aidevops', body = '', permission = 'read', labelError = false,
-  creators, corrected = []}, expectLabel, expectOrigin = null) {
+  creators, corrected = [], existingRepoLabels = [], expectCreated}, expectLabel, expectOrigin = null) {
   process.env.AIDEVOPS_REPOSITORY = 'owner/aidevops';
   const labels = [];
+  const created = [];
   const comments = [];
+  const repoLabels = new Set(existingRepoLabels);
   const context = {repo: {owner: 'owner', repo}, payload: {
     action: 'opened', issue: {number: 7, user: {login: 'author', type: 'User'},
       author_association: 'NONE', labels: [], body}
   }};
+  delete process.env.CREATOR_LABELS;
+  delete process.env.CREATOR_KNOWN;
   if (creators) {
     const path = require('node:path');
     const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'creator-event-'));
@@ -105,7 +109,15 @@ async function scenario(name, {repo = 'aidevops', body = '', permission = 'read'
     } finally { fs.rmSync(root, {recursive: true, force: true}); }
   }
   const github = {request: async () => ({data: {permission}}), rest: {issues: {
-    getLabel: async () => ({}),
+    getLabel: async request => {
+      if (!repoLabels.has(request.name)) throw Object.assign(new Error('not found'), {status: 404});
+      return {};
+    },
+    createLabel: async request => {
+      repoLabels.add(request.name);
+      created.push(request.name);
+      return {};
+    },
     listLabelsOnIssue: async () => ({data: corrected.map(name => ({name}))}),
     addLabels: async request => {
       if (labelError && request.labels.includes('not-posted-with-aidevops')) throw new Error('quota');
@@ -114,6 +126,7 @@ async function scenario(name, {repo = 'aidevops', body = '', permission = 'read'
     createComment: async request => comments.push(request.body), removeLabel: async () => {}}}};
   await run(context, github, {warning: () => {}, error: () => {}});
   if (creators) require('node:assert/strict').deepEqual(labels.filter(l => l.startsWith('creator-')), creators, name);
+  if (expectCreated) require('node:assert/strict').deepEqual(created.filter(l => l.startsWith('creator-')), expectCreated, `${name} created`);
   const labelled = labels.includes('not-posted-with-aidevops');
   const asked = comments.some(body => body.includes('Please post issues with aidevops'));
   const trusted = permission === 'write';
@@ -134,7 +147,28 @@ async function scenario(name, {repo = 'aidevops', body = '', permission = 'read'
   await scenario('trusted author', {body: 'Plain web report', permission: 'write'}, false);
   await scenario('label failure keeps trust labels and request', {body: 'Plain web report', labelError: true}, true);
   await scenario('external declarations cannot provision arbitrary models', {
-    body: 'Reporter harness: Codex CLI\nReporter model: arbitrary', creators: ['creator-harness:codex']}, true);
+    body: 'Reporter harness: Codex CLI\nReporter model: arbitrary',
+    creators: ['creator-harness:codex'], expectCreated: ['creator-harness:codex']}, true);
+  await scenario('external declarations cannot provision unbounded numeric models', {
+    body: 'Reporter harness: Codex CLI\nReporter model: claude-opus-9999',
+    creators: ['creator-harness:codex'], expectCreated: ['creator-harness:codex']}, true);
+  await scenario('external signed issue labels claude-opus-5-6 from signature', {
+    body: signed + ' v1.19.6 with claude-opus-5-6 spent 23s on this with the user in an interactive session.',
+    creators: ['creator-harness:opencode-v1', 'creator-model:claude-opus-5-6'],
+    expectCreated: ['creator-harness:opencode-v1', 'creator-model:claude-opus-5-6']}, false, 'origin:interactive');
+  await scenario('external signed issue labels prefixed catalog model with effort suffix', {
+    body: signed + ' v1.19.6 with claude-opus-5-5-high spent 1m on this with the user in an interactive session.',
+    creators: ['creator-harness:opencode-v1', 'creator-model:claude-opus-5-5-high'],
+    expectCreated: ['creator-harness:opencode-v1', 'creator-model:claude-opus-5-5-high']}, false, 'origin:interactive');
+  await scenario('external signed issue labels routed antigravity model', {
+    body: 'Report\n\n<!-- aidevops:origin:interactive -->\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v3.39.494 plugin for [Antigravity](https://antigravity.google) v2.40.0 with gemini-4-neon-xhigh spent 1m on this with the user in an interactive session.',
+    creators: ['creator-harness:antigravity', 'creator-model:gemini-4-neon-xhigh'],
+    expectCreated: ['creator-harness:antigravity', 'creator-model:gemini-4-neon-xhigh']}, false, 'origin:interactive');
+  await scenario('external issue reuses already-provisioned custom repo model label without creating', {
+    body: 'Reporter harness: Codex CLI\nReporter model: custom-local-7b',
+    existingRepoLabels: ['creator-model:custom-local-7b'],
+    creators: ['creator-harness:codex', 'creator-model:custom-local-7b'],
+    expectCreated: ['creator-harness:codex']}, true);
   await scenario('examples are not reporter declarations', {
     body: '  ~~~text\nReporter harness: Cursor\n  ~~~\nReporter model: bad,auto-dispatch', creators: []}, true);
   await scenario('late maintainer attribution wins', {
