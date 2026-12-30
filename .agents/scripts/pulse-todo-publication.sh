@@ -683,7 +683,7 @@ pulse_todo_archive_stage() {
 		msg="${msg} ${CI_SKIP_PLANNING_DIRECTIVES:-[skip ci] [skip render]}"
 	fi
 	[[ -f "$helper" ]] || return 10
-	out=$(bash "$helper" archive --repo "$workspace" --dry-run) || {
+	out=$(TODO_ARCHIVE_REPO_SLUG="$repo_slug" bash "$helper" archive --repo "$workspace" --dry-run) || {
 		printf '[pulse-wrapper] TODO archive status=retryable_failure stage=probe repo=%s\n' "$repo_slug" >>"$log"
 		return 1
 	}
@@ -694,7 +694,7 @@ pulse_todo_archive_stage() {
 			"$repo_slug" "$pending_url" >>"$log"
 		return 4
 	fi
-	bash "$helper" archive --repo "$workspace" >/dev/null || {
+	TODO_ARCHIVE_REPO_SLUG="$repo_slug" bash "$helper" archive --repo "$workspace" >/dev/null || {
 		printf '[pulse-wrapper] TODO archive status=retryable_failure stage=archive repo=%s\n' "$repo_slug" >>"$log"
 		return 1
 	}
