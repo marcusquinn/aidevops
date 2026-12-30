@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.495] - 2026-12-30
+
+### Changed
+
+- Maintenance: bump pyarrow from 24.0.0 to 26.0.1 (#43899)
+- Documentation: Document BloodMTA for local outbound mail evaluation (#43890)
+
+### Fixed
+
+- classify bot authors and allow configured trusted_dependency_bots without linked issue (#43902)
+- enforce cleanup scope from linked worktrees and surface --sync-only guidance (#43901)
+- gate on GitHub user.type == Bot instead of -bot login match (#43900)
+- apply creator-model labels for Claude, routed, and versioned family models (#43892)
+
 ## [3.39.494] - 2026-12-29
 
 ### Changed
