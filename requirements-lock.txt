@@ -62,7 +62,7 @@ optuna==4.6.0
 packaging==26.2
 pandas==2.3.3
 propcache==0.5.2
-pyarrow==24.0.0
+pyarrow==26.0.1
 pydantic==2.12.4
 pydantic_core==2.41.5
 pydantic-settings==2.16.1
