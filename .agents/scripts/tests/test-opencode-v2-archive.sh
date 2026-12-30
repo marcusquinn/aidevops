@@ -962,6 +962,35 @@ else
 	_fail "2.6.6 prune mismatch: prune_sa=$prune_sa prune_asset_blob=$prune_asset_blob out=$out"
 fi
 
+# OpenCode 2.7.0: tool_state is session-owned, not just a schema exception.
+_reset_v2_dbs
+_seed_v2_266_active_db "$ACTIVE_DB"
+sqlite3 "$ACTIVE_DB" <<'SQL'
+CREATE TABLE tool_state (
+  session_id text PRIMARY KEY REFERENCES session_v2(id) ON DELETE CASCADE,
+  model text NOT NULL, epoch_start integer NOT NULL,
+  baseline text NOT NULL, changes text NOT NULL
+);
+INSERT INTO tool_state VALUES ('ses_old_1','model-a',17,'{"read":true}','["edit"]'),
+                              ('ses_fresh','model-b',23,'{}','[]');
+SQL
+tool_query="SELECT model,epoch_start,baseline,changes FROM tool_state WHERE session_id='ses_old_1';"
+tool_before=$(sqlite3 "$ACTIVE_DB" "$tool_query")
+_run_archive archive --retention-days 30 >/dev/null
+if [[ "$(sqlite3 "$ARCHIVE_DB" "$tool_query")" == "$tool_before" &&
+	"$(sqlite3 "$ACTIVE_DB" 'SELECT session_id FROM tool_state;')" == "ses_fresh" ]]; then
+	_pass "2.7.0 moves only archived tool state"
+else
+	_fail "2.7.0 tool state was lost or moved across sessions"
+fi
+_run_archive restore --session ses_old_1 >/dev/null
+if [[ "$(sqlite3 "$ACTIVE_DB" "$tool_query")" == "$tool_before" &&
+	"$(sqlite3 "$ARCHIVE_DB" 'SELECT COUNT(*) FROM tool_state;')" == "0" ]]; then
+	_pass "2.7.0 restores all tool state columns intact"
+else
+	_fail "2.7.0 tool state restore mismatch"
+fi
+
 # 14. Mixed V1+V2 databases (GH#43485): empty V2 residue passes as V1;
 #     empty V1 residue passes as V2; both populated fails closed (rc=3).
 _reset_v2_dbs
