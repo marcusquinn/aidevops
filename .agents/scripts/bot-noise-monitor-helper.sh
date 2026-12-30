@@ -48,11 +48,15 @@ _is_known_bot() {
 
 _is_bot_account() {
 	local login="$1"
-	# Accounts ending in [bot] or containing "bot" in the name
-	if [[ "$login" == *"[bot]"* ]] || [[ "$login" == *"-bot"* ]]; then
-		return 0
+	local user_type="${2:-}"
+	if [[ -n "$user_type" ]]; then
+		[[ "$user_type" == "Bot" ]]
+		return $?
 	fi
-	return 1
+	# Without user.type metadata, match only GitHub App [bot] logins, never
+	# User accounts whose login happens to contain "-bot" (GH#43885).
+	[[ "$login" == *"[bot]" ]]
+	return $?
 }
 
 _estimate_hidden_chars() {
@@ -96,6 +100,7 @@ cmd_scan() {
 		--jq '[.[] | {
 			id,
 			login: .user.login,
+			user_type: (.user.type // ""),
 			body_len: (.body | length),
 			issue_url: .issue_url
 		}]' 2>/dev/null || echo "[]")
@@ -109,7 +114,7 @@ comments = json.load(sys.stdin)
 stats = {}
 for c in comments:
     login = c['login']
-    if not (login.endswith('[bot]') or '-bot' in login):
+    if c.get('user_type') != 'Bot':
         continue
     if login not in stats:
         stats[login] = {'count': 0, 'total_chars': 0}
@@ -192,7 +197,7 @@ cmd_report() {
 
 	for pr_num in $pr_nums; do
 		gh api "repos/${repo}/issues/${pr_num}/comments" --jq '
-			[.[] | select(.user.login | test("\\[bot\\]$"; "i"))] |
+			[.[] | select(.user.type == "Bot")] |
 			.[] | "\(.user.login)|\(.body)"' 2>/dev/null | while IFS='|' read -r login body; do
 			local total_len=${#body}
 			local hidden_len
