@@ -357,7 +357,10 @@ _full_loop_release_prepare_tag_worktree() {
 	*"|${release_path}|"*)
 		_full_loop_release_repoint_tag_worktree "$REPO_ROOT" "$release_path" "$tag_commit" || return 1
 		;;
-	*) worktree_create_registered "$REPO_ROOT" "$release_path" "$tag_name" --detach >/dev/null || return 1 ;;
+	*)
+		_full_loop_release_repo_in_cleanup_scope "$REPO_ROOT" "create release reconcile worktree" || return 1
+		worktree_create_registered "$REPO_ROOT" "$release_path" "$tag_name" --detach >/dev/null || return 1
+		;;
 	esac
 	checkout_commit=$(git -C "$release_path" rev-parse HEAD 2>/dev/null) || {
 		_full_loop_release_remove_worktree "$release_path" release-tag-unverified || true

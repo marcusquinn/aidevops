@@ -114,6 +114,7 @@ _full_loop_release_place_verifier_tree() {
 		_full_loop_release_repoint_tag_worktree "$REPO_ROOT" "$tree_path" "$main_commit"
 		return $?
 	fi
+	_full_loop_release_repo_in_cleanup_scope "$REPO_ROOT" "create release verifier worktree" || return 1
 	worktree_create_registered "$REPO_ROOT" "$tree_path" "$main_commit" --detach >/dev/null 2>&1
 	return $?
 }

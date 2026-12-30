@@ -396,9 +396,92 @@ _aidevops_disk_toolchain_cache_hint() {
 	return 0
 }
 
+# GH#43883: read-only advisory when linked worktrees in AIDEVOPS_WORKTREE_BASE_DIR
+# belong to repositories outside repos.json explicit cleanup scope (e.g. legacy
+# pre-GH#42833 release trees). Never mutates worktrees or changes the gate.
+_aidevops_disk_unregistered_worktree_hint() {
+	local mount_point="$1"
+	local worktree_base="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME:-}/Git/_worktrees}"
+	local repos_file="${AIDEVOPS_REPOS_JSON:-${HOME:-}/.config/aidevops/repos.json}"
+	local base_mount="" python_bin="" summary="" first_repo="" total_count="" details=""
+	[[ "${AIDEVOPS_DISK_UNREGISTERED_WORKTREE_HINT:-1}" != 0 ]] || return 0
+	[[ -n "$worktree_base" && -d "$worktree_base" ]] || return 0
+	python_bin=$(type -P python3 2>/dev/null || true)
+	[[ -n "$python_bin" ]] || return 0
+	if [[ -n "$mount_point" ]]; then
+		base_mount=$(df -Pk "$worktree_base" 2>/dev/null | awk 'NR == 2 { m = $6; for (i = 7; i <= NF; i++) m = m " " $i; print m }') || base_mount=""
+		[[ "$base_mount" == "$mount_point" ]] || return 0
+	fi
+	summary=$(_aidevops_disk_bounded 5 "$python_bin" -E -s -B -c '
+import json, os, sys
+from pathlib import Path
+base, repos_path = Path(sys.argv[1]), Path(sys.argv[2])
+enc = "utf-8"
+scope = set()
+if repos_path.is_file() and not repos_path.is_symlink():
+    try:
+        data = json.loads(repos_path.read_text(encoding=enc))
+        for entry in data.get("initialized_repos") or []:
+            if not isinstance(entry, dict) or entry.get("local_only") is True:
+                continue
+            p = entry.get("path")
+            if isinstance(p, str) and p:
+                git_dir = Path(os.path.expanduser(p)) / ".git"
+                if git_dir.is_dir():
+                    scope.add(os.path.realpath(str(git_dir)))
+    except Exception:
+        sys.exit(0)
+counts = {}
+try:
+    entries = sorted(base.iterdir())[:500]
+except OSError:
+    sys.exit(0)
+for child in entries:
+    if child.is_symlink() or not child.is_dir():
+        continue
+    dotgit = child / ".git"
+    if dotgit.is_symlink() or not dotgit.is_file():
+        continue
+    try:
+        first = dotgit.read_text(encoding=enc, errors="ignore").splitlines()[0]
+    except (OSError, IndexError):
+        continue
+    if not first.startswith("gitdir:"):
+        continue
+    gitdir = Path(first.split(":", 1)[1].strip())
+    if not gitdir.is_absolute():
+        gitdir = (child / gitdir).resolve()
+    common_file = gitdir / "commondir"
+    if common_file.is_file():
+        rel = common_file.read_text(encoding=enc, errors="ignore").strip()
+        common = os.path.realpath(str((gitdir / rel) if not os.path.isabs(rel) else Path(rel)))
+    elif gitdir.parent.name == "worktrees":
+        common = os.path.realpath(str(gitdir.parent.parent))
+    else:
+        continue
+    if common in scope:
+        continue
+    repo = common[:-5] if common.endswith("/.git") else common
+    counts[repo] = counts.get(repo, 0) + 1
+if not counts:
+    sys.exit(0)
+ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+total = sum(v for _, v in ranked)
+details = ", ".join(f"{k} ({v})" for k, v in ranked[:3])
+print(f"{total}\t{ranked[0][0]}\t{details}")
+' "$worktree_base" "$repos_file" 2>/dev/null) || summary=""
+	[[ -n "$summary" ]] || return 0
+	IFS=$'\t' read -r total_count first_repo details <<<"$summary"
+	[[ -n "$total_count" && -n "$first_repo" ]] || return 0
+	printf 'Advisory: %s linked worktree(s) in %s belong to repository(s) outside %s cleanup scope (%s). Cleanup cannot retire them while unregistered; register with: aidevops repos add %s --sync-only, then run full-loop-release-helper.sh reap-stale or worktree-helper.sh clean --auto --capacity.\n' \
+		"$total_count" "$worktree_base" "$repos_file" "$details" "$first_repo"
+	return 0
+}
+
 # GH#38026: read-only advisory for a blocked capacity check. Prints the
-# Darwin snapshot line below, then the toolchain-cache line (GH#41417), one
-# advisory per line. Never changes the gate decision.
+# Darwin snapshot line below, then the toolchain-cache line (GH#41417), then
+# the unregistered-worktree advisory (GH#43883), one advisory per line. Never
+# changes the gate decision.
 aidevops_disk_capacity_reclaim_hint() {
 	case "${AIDEVOPS_DISK_CAPACITY_REASON:-}" in
 	below-minimum-kb | below-minimum-percent) ;;
@@ -406,6 +489,7 @@ aidevops_disk_capacity_reclaim_hint() {
 	esac
 	_aidevops_disk_snapshot_hint
 	_aidevops_disk_toolchain_cache_hint "${AIDEVOPS_DISK_FILESYSTEM_MOUNT_POINT:-}"
+	_aidevops_disk_unregistered_worktree_hint "${AIDEVOPS_DISK_FILESYSTEM_MOUNT_POINT:-}"
 	return 0
 }
 
