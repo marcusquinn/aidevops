@@ -34,7 +34,7 @@ gh() {
 		POSTED="${POSTED}x"
 		;;
 	*"issue list"*"--author"*)
-		printf '[{"number":9,"title":"Host watch alert","body":"Workflow Host Watch is failing","labels":[]},{"number":10,"title":"x","body":"Host Watch","labels":[{"name":"source:ci-failure-miner"}]}]\n'
+		printf '[{"number":9,"title":"Host watch alert","body":"Workflow Host Watch is failing","labels":[]},{"number":10,"title":"x","body":"Host Watch","labels":[{"name":"source:ci-failure-miner"}]},{"number":11,"title":"Beta availability alert (beta-host-watch)","body":"<!-- beta-host-watch:sig=abc -->","labels":[]}]\n'
 		;;
 	*"issue list"*"status:blocked"*)
 		printf '[{"number":5,"createdAt":"2026-01-01T00:00:00Z","body":"gh-failure-miner:abc https://github.com/o/r/actions/runs/100"}]\n'
@@ -66,6 +66,18 @@ n=$(open_alert_issue_tracks_workflow o/r "Host Watch") || rc=$?
 rc=0
 open_alert_issue_tracks_workflow o/r "Unrelated CI" >/dev/null || rc=$?
 [[ "$rc" -eq 1 ]] && ok "no tracker for ordinary workflow" || bad "no tracker for ordinary workflow"
+
+# Hyphenated stem: display name differs from title/body text
+rc=0
+n=$(open_alert_issue_tracks_workflow o/r "Beta Host Watch") || rc=$?
+[[ "$rc" -eq 0 && "$n" == "11" ]] && ok "display name matches hyphenated tracker" || bad "display name matches hyphenated tracker (rc=$rc n=$n)"
+stem_cluster='{"examples":[{"affected_paths":[".github/workflows/beta-host-watch.yml"]}]}'
+rc=0
+n=$(open_alert_issue_tracks_workflow o/r "Totally Different" "$stem_cluster") || rc=$?
+[[ "$rc" -eq 0 && "$n" == "11" ]] && ok "workflow file stem matches tracker" || bad "workflow file stem matches tracker (rc=$rc n=$n)"
+rc=0
+open_alert_issue_tracks_workflow o/r "Totally Different" '{"examples":[{"affected_paths":[".github/workflows/other.yml"]}]}' >/dev/null || rc=$?
+[[ "$rc" -eq 1 ]] && ok "unrelated stem not matched" || bad "unrelated stem not matched"
 
 cluster='{"newest_event_at":"2026-01-03T00:00:00Z","examples":[{"run_url":"https://github.com/o/r/actions/runs/200"},{"run_url":"https://github.com/o/r/actions/runs/100"}]}'
 COMMENTS_OUT='["2026-01-02T00:00:00Z","note"]'
