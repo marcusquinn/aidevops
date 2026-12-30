@@ -450,17 +450,29 @@ open_issue_covers_cluster() {
 
 # GH#43339: a scheduled workflow whose failure is already tracked by an open,
 # non-miner alert issue (authored by github-actions) must not also spawn a miner
-# bug. Matches the workflow name (check_name) in the alert's title or body.
+# bug. Matches the workflow name (check_name), and the workflow file stem from
+# the cluster's affected paths when supplied, in the alert's title or body.
+# Matching is case-insensitive and treats runs of space/_/- as one `-`, so
+# `Beta Host Watch` matches `beta-host-watch`.
+# Args: repo slug, check name, [cluster JSON].
 # Prints the tracker number. 0 = tracked, 1 = none, 2 = lookup failed.
 open_alert_issue_tracks_workflow() {
 	local repo_slug="$1"
 	local check_name="$2"
-	local raw match
+	local cluster_json="${3:-}"
+	local raw match stems="[]"
 	[[ -n "$check_name" ]] || return 1
+	if [[ -n "$cluster_json" ]]; then
+		stems=$(printf '%s\n' "$cluster_json" | jq -c '[(.examples // [])[] | (.affected_paths // [])[] | strings
+			| select(test("^\\.github/workflows/[^/]+\\.ya?ml$")) | sub("^\\.github/workflows/"; "") | sub("\\.ya?ml$"; "")] | unique') || stems="[]"
+	fi
 	raw=$(gh issue list --repo "$repo_slug" --state open --author "app/github-actions" --json number,title,body,labels --limit 100 2>/dev/null) || return 2
-	match=$(printf '%s\n' "$raw" | jq -r --arg name "$check_name" --arg src "$GFM_SOURCE_LABEL" '
-		[.[] | select(((.labels // []) | map(.name) | index($src)) | not)
-		 | select(((.title // "") | contains($name)) or ((.body // "") | contains($name)))
+	match=$(printf '%s\n' "$raw" | jq -r --arg name "$check_name" --argjson stems "$stems" --arg src "$GFM_SOURCE_LABEL" '
+		def norm: ascii_downcase | gsub("[ _-]+"; "-");
+		([$name] + $stems | map(norm) | map(select(length > 0))) as $needles
+		| [.[] | select(((.labels // []) | map(.name) | index($src)) | not)
+		 | ((.title // "") | norm) as $t | ((.body // "") | norm) as $b
+		 | select(any($needles[]; . as $n | ($t | contains($n)) or ($b | contains($n))))
 		 | .number] | min // empty') || return 2
 	[[ -n "$match" ]] || return 1
 	printf '%s\n' "$match"
@@ -653,7 +665,7 @@ should_skip_code_defect_cluster() {
 		fi
 		if [[ "$(printf '%s\n' "$cluster_json" | jq -r '.scheduled // false')" == "true" ]]; then
 			local alert_rc=0 alert_issue
-			alert_issue=$(open_alert_issue_tracks_workflow "$repo_slug" "$check_name") || alert_rc=$?
+			alert_issue=$(open_alert_issue_tracks_workflow "$repo_slug" "$check_name" "$cluster_json") || alert_rc=$?
 			if [[ "$alert_rc" -eq 0 ]]; then
 				echo "Skipping cluster for ${check_name} - suppressed: self_alerting_tracker_#${alert_issue} (open github-actions alert issue tracks this scheduled workflow)"
 				return 0
