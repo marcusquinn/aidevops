@@ -23,10 +23,9 @@ permissions:
 jobs:
   detect-unknown-bot:
     runs-on: ubuntu-latest
-    # Only run for bot accounts
-    if: >-
-      contains(github.event.comment.user.login, '[bot]') ||
-      contains(github.event.comment.user.login, '-bot')
+    # Only run for actual GitHub Bot accounts — never regular User accounts
+    # whose login happens to contain "-bot" (GH#43885).
+    if: github.event.comment.user.type == 'Bot'
     steps:
       - name: Check if bot is known
         id: check
