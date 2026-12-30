@@ -110,6 +110,11 @@ function note_ids(line,   id) {
 		if (id + 0 > high) high = id + 0
 	}
 }
+function pending_decline(line,   ref) {
+	if (line !~ /^[[:space:]]*- \[-\] / || !match(line, /ref:GH#[0-9]+/)) return 0
+	ref = substr(line, RSTART + 7, RLENGTH - 7)
+	return !(ref in closed)
+}
 function flush(   month, i, file) {
 	if (block_n == 0) return
 	month = entry_month(block[1])
@@ -153,6 +158,8 @@ function opens_comment(line,   open_pos, close_pos, rest, p) {
 	return open_pos > close_pos
 }
 BEGIN {
+	while ((getline number < (outdir "/closed")) > 0) closed[number] = 1
+	close(outdir "/closed")
 	nkeys = split("completed: verified: declined: cancelled: logged:", keys, " ")
 	archive_section = 0
 	in_comment = 0
@@ -204,7 +211,7 @@ BEGIN {
 		for (i = 1; i <= blank_n; i++) block[++block_n] = ""
 		blank_n = 0
 		block[++block_n] = line
-		if (line ~ /^[[:space:]]*- \[[^xX-]\] /) block_open = 1
+		if (line ~ /^[[:space:]]*- \[[^xX-]\] / || pending_decline(line)) block_open = 1
 		next
 	}
 	flush(); flush_blanks()
@@ -214,6 +221,7 @@ BEGIN {
 		next
 	}
 	if (archive_section && line ~ /^- \[[xX-]\] (t[0-9]|GH#[0-9])/) {
+		block_open = pending_decline(line)
 		block[++block_n] = line
 		next
 	}
@@ -284,6 +292,27 @@ _todo_archive_append_chunk() {
 }
 
 # Archive ended months. Prints TODO_ARCHIVE_* lines; exit 0 also when nothing moved.
+# Close reconciliation reads only TODO.md. Missing evidence must keep the row
+# (and its containing block) available for another close attempt.
+_todo_archive_closed_declines() {
+	local repo_path="$1" slug="${TODO_ARCHIVE_REPO_SLUG:-}" number="" state=""
+	command -v gh >/dev/null 2>&1 || return 0
+	if [[ -z "$slug" ]]; then
+		slug=$(_todo_archive_origin_slug "$repo_path") || return 0
+	fi
+	[[ "$slug" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
+	while read -r number; do
+		state=$(gh issue view "$number" --repo "$slug" --json state --jq .state 2>/dev/null) || continue
+		if [[ "$state" == CLOSED ]]; then
+			printf '%s\n' "$number" || return 1
+		fi
+	done < <(awk '/^[[:space:]]*- \[-\] / && match($0, /ref:GH#[0-9]+/) {
+		n = substr($0, RSTART + 7, RLENGTH - 7)
+		if (!seen[n]++) print n
+	}' "${repo_path}/TODO.md")
+	return 0
+}
+
 todo_archive_run() {
 	local repo_path="$1"
 	local dry_run="$2"
@@ -305,7 +334,8 @@ todo_archive_run() {
 	}
 	work_dir=$(mktemp -d "${TMPDIR:-/tmp}/todo-archive.XXXXXX") || return 1
 
-	if ! awk -v cutoff="$cutoff" -v outdir="$work_dir" \
+	if ! _todo_archive_closed_declines "$repo_path" >"${work_dir}/closed" ||
+		! awk -v cutoff="$cutoff" -v outdir="$work_dir" \
 		"$(_todo_archive_awk_program)" "$todo_file" >"${work_dir}/kept.md"; then
 		rm -rf "$work_dir"
 		printf 'todo-archive: failed to split %s\n' "$todo_file" >&2
@@ -368,16 +398,23 @@ _todo_archive_days_ago() {
 	return 0
 }
 
-# Print open issue numbers, one per line, or fail so pruning stays fail-closed.
-_todo_archive_open_issues() {
+_todo_archive_origin_slug() {
 	local repo_path="$1"
 	local slug=""
 	local remote_url=""
 
-	command -v gh >/dev/null 2>&1 || return 1
 	remote_url=$(git -C "$repo_path" remote get-url origin 2>/dev/null) || return 1
 	slug=$(printf '%s\n' "$remote_url" | sed -E 's#^(git@|ssh://git@|https://)github\.com[:/]##; s#\.git$##')
 	[[ "$slug" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+	printf '%s\n' "$slug"
+	return 0
+}
+
+# Print open issue numbers, one per line, or fail so pruning stays fail-closed.
+_todo_archive_open_issues() {
+	local repo_path="$1" slug=""
+	command -v gh >/dev/null 2>&1 || return 1
+	slug=$(_todo_archive_origin_slug "$repo_path") || return 1
 	gh issue list --repo "$slug" --state open --limit 10000 --json number --jq '.[].number' || return 1
 	return 0
 }

@@ -70,6 +70,8 @@ write_fixture() {
 ## Declined
 
 - [-] t60 declined idea ref:GH#600 declined:2026-08-06
+- [-] t61 pending close ref:GH#601 declined:2026-08-06
+- [-] t62 lookup failed ref:GH#602 declined:2026-08-06
 EOF
 	return 0
 }
@@ -86,6 +88,18 @@ content_lines() {
 }
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/todo-archive-test.XXXXXX") || exit 1
+export TODO_ARCHIVE_REPO_SLUG=example/project
+gh() {
+	local number="$3" slug="$5"
+	[[ "$slug" == example/project ]] || return 1
+	case "$number" in
+	600) printf 'CLOSED\n' ;;
+	601) printf 'OPEN\n' ;;
+	*) return 1 ;;
+	esac
+	return 0
+}
+export -f gh
 REPO="${WORK}/repo"
 write_fixture "$REPO" || exit 1
 BEFORE=$(content_lines "$REPO")
@@ -104,7 +118,8 @@ else
 	fail "line multiset is preserved across TODO.md and archives"
 fi
 
-for kept in "t50 open task" "r1 enabled routine" "t1 example" "t40 current-month" "t20 parent with live child" "t20.1 open child"; do
+for kept in "t50 open task" "r1 enabled routine" "t1 example" "t40 current-month" "t20 parent with live child" "t20.1 open child" \
+	"t61 pending close ref:GH#601 declined:2026-08-06" "t62 lookup failed ref:GH#602 declined:2026-08-06"; do
 	if grep -qF -- "$kept" "${REPO}/TODO.md"; then
 		pass "keeps live or exempt row: ${kept}"
 	else
