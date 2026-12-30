@@ -64,9 +64,10 @@ _todo_task_line_num() {
 
 	awk -v pat="^[[:space:]]*- \\\\[.\\\\] ${task_id_ere} " '
 		/^[[:space:]]*```/ {f=!f; next}
+		# A comment after a visible task prefix cannot hide the prefix.
+		!f && !h && $0 ~ pat {print NR; exit}
 		/<!--[[:space:]]*/ {h=1}
 		h && /-->/ {h=0; next}
-		!f && !h && $0 ~ pat {print NR; exit}
 	' "$todo_file"
 	return 0
 }
