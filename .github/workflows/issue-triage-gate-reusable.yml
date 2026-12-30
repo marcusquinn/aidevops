@@ -87,6 +87,7 @@ jobs:
             .agents/scripts/redirect_link_rules.py
             .agents/scripts/issue-creator-labels.mjs
             .agents/configs/model-pricing.json
+            .agents/configs/model-routing-table.json
           sparse-checkout-cone-mode: false
 
       - name: Scan for redirect links
@@ -196,17 +197,25 @@ jobs:
             // Never let external bodies expand the model catalogue or supply
             // routing labels. Complete the mandatory trust actions first.
             async function addCreatorLabels() {
-              const raw = authorIsTrusted ? process.env.CREATOR_LABELS : process.env.CREATOR_KNOWN;
-              if (action !== 'opened' || !raw) return;
-              const names = raw.split(',');
-              if (names.length > 2 || !names.every(n => /^creator-(harness|model):[a-z0-9][a-z0-9_.-]{0,35}$/.test(n))) return;
+              const rawAll = process.env.CREATOR_LABELS || '';
+              const rawKnown = process.env.CREATOR_KNOWN || '';
+              if (action !== 'opened' || (!rawAll && !rawKnown)) return;
+              const validName = n => /^creator-(harness|model):[a-z0-9][a-z0-9_.-]{0,35}$/.test(n);
+              const allNames = rawAll ? rawAll.split(',') : [];
+              const knownNames = rawKnown ? rawKnown.split(',') : [];
+              const candidates = allNames.length ? allNames : knownNames;
+              if (!candidates.length || candidates.length > 2 || !candidates.every(validName) || !knownNames.every(validName)) return;
+              const creatable = new Set(authorIsTrusted ? candidates : knownNames);
               try {
                 const target = {...context.repo, issue_number: issue.number};
-                for (const name of names) {
+                const ready = [];
+                for (const name of candidates) {
                   try {
                     await github.rest.issues.getLabel({...context.repo, name});
+                    ready.push(name);
                   } catch (error) {
                     if (error.status !== 404) throw error;
+                    if (!creatable.has(name)) continue;
                     try {
                       await github.rest.issues.createLabel({...context.repo, name, color: 'DDEBF7',
                         description: 'Reported issue creator; not a dispatch instruction'});
@@ -214,12 +223,14 @@ jobs:
                       if (race.status !== 422) throw race;
                       await github.rest.issues.getLabel({...context.repo, name});
                     }
+                    ready.push(name);
                   }
                 }
+                if (!ready.length) return;
                 // Re-read after provisioning so a concurrent correction wins.
                 const {data: present} = await github.rest.issues.listLabelsOnIssue({...target, per_page: 100});
                 if (present.length >= 100) return;
-                const needed = names.filter(n => !present.some(l => l.name.toLowerCase().startsWith(n.split(':')[0] + ':')));
+                const needed = ready.filter(n => !present.some(l => l.name.toLowerCase().startsWith(n.split(':')[0] + ':')));
                 if (needed.length) await github.rest.issues.addLabels({...target, labels: needed});
               } catch {
                 core.warning('Could not apply optional issue creator labels');

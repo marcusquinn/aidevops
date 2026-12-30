@@ -77,14 +77,51 @@ function labels(body, existing, opened) {
   return result;
 }
 
+// Bounded known model-family version patterns for external triage so newly
+// released minor versions (e.g. claude-opus-5-6) label before pricing refreshes,
+// without letting untrusted bodies mint arbitrary or unbounded numeric labels.
+const knownModelFamilies = [
+  /^claude-(?:opus|sonnet|haiku|fable)-[3-9](?:[.-][0-9])?(?:-(?:fast|low|medium|high|xhigh|max))?$/,
+  /^gpt-[4-9](?:\.[0-9])?(?:-(?:mini|nano|pro|codex|turbo|sol|luna|terra|astra|fast))?(?:-(?:low|medium|high|xhigh|max|fast))?$/,
+  /^o[134](?:-(?:mini|pro))?(?:-(?:low|medium|high|xhigh))?$/,
+  /^gemini-(?:[2-9](?:\.[0-9])?-)?(?:pro|flash|ultra|nano|neon|carbon|helium|hydrogen)(?:-(?:lite|preview|low|medium|high|xhigh|max))?$/,
+  /^deepseek-(?:r[1-9]|v[1-9](?:\.[0-9])?)(?:-(?:flash|lite|pro))?$/,
+  /^grok-[2-9](?:\.[0-9])?(?:-(?:mini|fast|code))?$/,
+];
+
+function loadModelCatalog() {
+  const catalog = new Set();
+  const add = value => { const id = modelId(value); if (id) catalog.add(id); };
+  const { models = {} } = JSON.parse(readFileSync(new URL("../configs/model-pricing.json", import.meta.url), "utf8"));
+  for (const key of Object.keys(models)) add(key);
+  try {
+    const routing = JSON.parse(readFileSync(new URL("../configs/model-routing-table.json", import.meta.url), "utf8"));
+    for (const tier of Object.values(routing.tiers || {})) {
+      for (const entry of tier?.models || []) add(entry);
+    }
+    add(routing.specialist_advisor?.model);
+    for (const entry of routing.chatgpt_oauth_restrictions?.openai_unsupported || []) add(entry);
+  } catch { /* older callers may omit model-routing-table.json from sparse checkout */ }
+  return catalog;
+}
+
+function isKnownModel(id, catalog) {
+  if (!id) return false;
+  const stripped = id.replace(/-(?:low|medium|high|xhigh|max|fast)$/, "");
+  // model-pricing.json Anthropic keys omit the display `claude-` prefix.
+  const candidates = [id, stripped];
+  if (/^claude-(?:opus|sonnet|haiku|fable)-/.test(id)) candidates.push(id.slice(7), stripped.slice(7));
+  if (candidates.some(candidate => catalog.has(candidate))) return true;
+  return knownModelFamilies.some(pattern => pattern.test(id));
+}
+
 if (process.argv[2] === "--opened") {
   const { action, issue } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
   if (action === "opened" && issue && !issue.pull_request) {
     const names = labels(issue.body || "", issue.labels.map(label => label.name), true);
-    const { models } = JSON.parse(readFileSync(new URL("../configs/model-pricing.json", import.meta.url), "utf8"));
-    const catalog = new Set(Object.keys(models).map(modelId));
+    const catalog = loadModelCatalog();
     // Only trusted authors may introduce arbitrary new model IDs at triage.
-    const known = names.filter(n => n.startsWith("creator-harness:") || catalog.has(n.split(":")[1]));
+    const known = names.filter(n => n.startsWith("creator-harness:") || isKnownModel(n.split(":")[1], catalog));
     console.log(`labels=${names.join(",")}\nknown=${known.join(",")}`);
   }
 } else {
