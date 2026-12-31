@@ -4,6 +4,8 @@
 # Check or repair command registrations only, even after an interrupted update.
 set -euo pipefail
 
+readonly _CMD_REG_VERIFY="verify"
+
 _registration_matches() (
 	local root="$1" runtime="$2" cmd_dir="$3"
 	python3 "$root/scripts/lib/command_registration.py" "$root" "$runtime" "$cmd_dir" "$_HARDCODED_COMMAND_NAMES" || return 1
@@ -23,14 +25,32 @@ _registration_matches() (
 	return 0
 )
 
+_check_standalone_codex_orphans() {
+	local root="$1" scripts="$2" mode="$3"
+	[[ -d "$HOME/.agents/skills" && "$(rt_feature_commands codex)" == "yes" ]] || return 0
+	if python3 "$root/scripts/lib/command_registration.py" "$root" "codex-orphans" "" "$_HARDCODED_COMMAND_NAMES"; then
+		return 0
+	fi
+	printf 'Orphaned workflow skills found in %s (active source: %s)\n' "$HOME/.agents/skills" "$root"
+	if [[ "$mode" == "$_CMD_REG_VERIFY" ]]; then
+		return 1
+	fi
+	python3 "$scripts/codex-setup.py" prune-orphans --agents "$root" || return 1
+	python3 "$root/scripts/lib/command_registration.py" "$root" "codex-orphans" "" "$_HARDCODED_COMMAND_NAMES" || return 1
+	return 0
+}
+
 main() {
-	local mode="${1:-verify}"
+	local mode="${1:-$_CMD_REG_VERIFY}"
 	case "$mode" in
 	verify | reconcile) ;;
-	*) printf 'Usage: command-registration-helper.sh [verify|reconcile]\n' >&2; return 1 ;;
+	*)
+		printf 'Usage: command-registration-helper.sh [verify|reconcile]\n' >&2
+		return 1
+		;;
 	esac
 	# Never use a caller's old process pin or checkout as registration source.
-	local active="$HOME/.aidevops/agents" root="" runtime="" cmd_dir="" failed=0
+	local active="$HOME/.aidevops/agents" root="" runtime="" cmd_dir="" failed=0 codex_checked=0
 	root=$(cd "$active" && pwd -P) || return 1
 	local scripts="$root/scripts"
 	# Load the registry belonging to the active bundle, not this script's bundle.
@@ -45,12 +65,13 @@ main() {
 		opencode | claude-code | codex | antigravity) ;;
 		*) continue ;;
 		esac
+		[[ "$runtime" != "codex" ]] || codex_checked=1
 		cmd_dir=$(rt_command_dir "$runtime") || return 1
 		if _registration_matches "$root" "$runtime" "$cmd_dir"; then
 			continue
 		fi
 		printf 'Command registrations incomplete for %s (active source: %s)\n' "$runtime" "$root"
-		if [[ "$mode" == "verify" ]]; then
+		if [[ "$mode" == "$_CMD_REG_VERIFY" ]]; then
 			failed=1
 			continue
 		fi
@@ -63,6 +84,15 @@ main() {
 		esac
 		_registration_matches "$root" "$runtime" "$cmd_dir" || return 1
 	done < <(rt_detect_installed || true)
+	if [[ "$codex_checked" -eq 0 ]]; then
+		if ! _check_standalone_codex_orphans "$root" "$scripts" "$mode"; then
+			if [[ "$mode" == "$_CMD_REG_VERIFY" ]]; then
+				failed=1
+			else
+				return 1
+			fi
+		fi
+	fi
 	# A concurrent activation must not receive a false success for the old source.
 	[[ "$(cd "$active" && pwd -P)" == "$root" ]] || {
 		printf 'Active runtime changed during command reconciliation; retry the command-only repair\n' >&2

@@ -7,6 +7,7 @@ import importlib
 from pathlib import Path
 import sys
 
+from codex_skill_orphans import antigravity_orphans, has_codex_marker
 from runtime_command_formats import render_for_runtime
 from runtime_command_verify import bare_alias_allowed, is_non_regular_entry
 
@@ -47,6 +48,31 @@ def commands_match(agents: Path, runtime: str, destination: Path, hardcoded: set
     return True
 
 
+def _codex_orphans_clean(agents: Path) -> bool:
+    """Return False when ~/.agents/skills holds marker-owned orphaned pointers."""
+    adapter = importlib.import_module("codex-setup")
+    orphans = adapter.orphaned_skills(Path.home() / ".agents/skills", agents)
+    for orphan in orphans:
+        print(f"Orphaned codex skill: {orphan.name}")
+    return not orphans
+
+
+def _is_personal_codex_skill(target: Path) -> bool:
+    """Return True when a Codex skill destination is user-owned."""
+    return target.is_symlink() or (target.is_file() and not has_codex_marker(target))
+
+
+def _orphans_clean(agents: Path, runtime: str, destination: Path, sources: dict[str, Path]) -> bool:
+    """Report orphaned generated skills for runtime and return True when none exist."""
+    if runtime == "codex":
+        return _codex_orphans_clean(agents)
+    expected = {name for name, source in sources.items() if source.is_file()}
+    extra = antigravity_orphans(destination, expected)
+    for name in extra:
+        print(f"Orphaned antigravity skill: {name}")
+    return not extra
+
+
 def skills_match(agents: Path, runtime: str) -> bool:
     """Check every enabled skill, preserving the Codex personal-skill override."""
     if runtime == "antigravity":
@@ -60,17 +86,15 @@ def skills_match(agents: Path, runtime: str) -> bool:
         sources = adapter.command_sources(agents)
         renderer = adapter.skill_text
     for name, source in sources.items():
-        if not source.is_file():
-            continue
-        if runtime == "codex" and not adapter.re.fullmatch(r"[a-z0-9-]+", name):
+        if not source.is_file() or (runtime == "codex" and not adapter.SKILL_NAME_RE.fullmatch(name)):
             continue
         target = destination / name / "SKILL.md"
-        if runtime == "codex" and target.is_file() and adapter.START not in target.read_text():
+        if runtime == "codex" and _is_personal_codex_skill(target):
             continue
         if not matches(target, renderer(name, source, agents).encode()):
             print(f"Incomplete {runtime} skill: {name}")
             return False
-    return True
+    return _orphans_clean(agents, runtime, destination, sources)
 
 
 def main() -> int:
@@ -78,6 +102,8 @@ def main() -> int:
     agents, runtime, destination, hardcoded = sys.argv[1:]
     root = Path(agents)
     sys.path.insert(0, str(root / "scripts"))
+    if runtime == "codex-orphans":
+        return 0 if _codex_orphans_clean(root) else 1
     if runtime == "antigravity":
         return 0 if skills_match(root, runtime) else 1
     if not commands_match(root, runtime, Path(destination), set(hardcoded.split())):
