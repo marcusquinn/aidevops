@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.497] - 2026-12-31
+
+### Fixed
+
+- classify OpenCode UnknownError Model not found as model_unavailable (#43925)
+- bump js-yaml override to 4.3.3 (GHSA-2xrw-5p2q-h55j) (#43923)
+- ignore archive high-water marker when pruning briefs; align archive fixture with GH#43908 (GH#43920) (#43921)
+
 ## [3.39.496] - 2026-12-31
 
 ### Fixed
