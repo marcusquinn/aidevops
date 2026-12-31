@@ -517,13 +517,14 @@ PROMPT_EOF
 # Prompt guidance for restoring missing Runtime Testing metadata before marking
 # a continuation PR ready (GH#43916).
 _prrts_runtime_metadata_text() {
-	printf '%s\n' \
-		'   If the PR body'\''s `## Runtime Testing` section is missing a recognized' \
-		'   `- **Risk level:** <Low|Medium|High|Critical>` or `- **Verification:**' \
-		'   <level> — <evidence>` line (or carries an unresolved `runtime-metadata-gap`' \
-		'   merge-block comment), restore both lines via `gh_pr_edit_safe` from your' \
-		'   verified risk level and observed verification without downgrading' \
-		'   High/Critical risk or inventing `runtime-verified` evidence (GH#43916).'
+	cat <<'RUNTIME_META_EOF'
+   If the PR body's `## Runtime Testing` section is missing a recognized
+   `- **Risk level:** <Low|Medium|High|Critical>` or `- **Verification:**
+   <level> — <evidence>` line (or carries an unresolved `runtime-metadata-gap`
+   merge-block comment), restore both lines via `gh_pr_edit_safe` from your
+   verified risk level and observed verification without downgrading
+   High/Critical risk or inventing `runtime-verified` evidence (GH#43916).
+RUNTIME_META_EOF
 	return 0
 }
 
