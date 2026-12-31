@@ -265,11 +265,19 @@ gh() {
 			printf '%s\n' "$FIXTURE_HOLD_LABELS_CSV"
 			return 0
 		fi
+		if [[ "$*" == *"--json closingIssuesReferences"* ]]; then
+			printf '%s\n' "${FIXTURE_CLOSING_ISSUE_NUM:-}"
+			return 0
+		fi
 		if [[ "$*" == *"--json title"* ]]; then
 			printf '%s\n' '{"title":"GH#28622: preserve exact-head merge authority","commits":[{"messageHeadline":"fix: preserve exact-head merge authority"}]}'
 			return 0
 		fi
 		printf '%s\n' "$FIXTURE_PR_JSON"
+		return 0
+	fi
+	if [[ "$command" == "api" && "$*" == *"/issues/"*"/comments"* ]]; then
+		printf '%s\n' "${FIXTURE_PR_COMMENTS_JSON:-[[]]}"
 		return 0
 	fi
 	if [[ "$command" == "issue" && "$subcommand" == "view" ]]; then
@@ -619,6 +627,17 @@ test_interactive_merge_preference() (
 	AIDEVOPS_INTERACTIVE_PR_AUTO_MERGE=false
 	set_pr_fixture maintainer '[]' false '[]' ''
 	expect_guard_result "worker-origin merge remains unchanged" 0
+	# GH#43916: under default interactive preference (env unset), verified
+	# origin:worker-takeover permits headless merge; unverified bare labels fail closed.
+	unset AIDEVOPS_INTERACTIVE_PR_AUTO_MERGE
+	local FIXTURE_CLOSING_ISSUE_NUM=""
+	local FIXTURE_PR_COMMENTS_JSON='[[]]'
+	set_pr_fixture maintainer '[{"name":"origin:interactive"},{"name":"origin:worker-takeover"}]' false '[]' ''
+	expect_guard_result "unverified bare worker-takeover label fails closed" 1
+	FIXTURE_PR_COMMENTS_JSON='[[{"user":{"login":"pulse-runner"},"body":"<!-- pulse-interactive-handover -->\n## Worker takeover"}]]'
+	expect_guard_result "verified worker-takeover handover permits headless merge" 0
+	set_pr_fixture maintainer '[{"name":"origin:interactive"},{"name":"origin:worker-takeover"},{"name":"no-takeover"}]' false '[]' ''
+	expect_guard_result "no-takeover blocks verified worker-takeover handover" 1
 	[[ "$TESTS_FAILED" -eq 0 ]] || return 1
 	return 0
 )

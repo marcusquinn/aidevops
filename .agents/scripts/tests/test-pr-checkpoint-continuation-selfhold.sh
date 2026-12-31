@@ -92,6 +92,12 @@ if ! grep -q 'non-closing checkpoint linked to issue' "$prompt_file"; then
 else
 	print_result "closing-linked continuation prompt has no For-line rewrite step" 1
 fi
+if grep -Fq 'runtime-metadata-gap' "$prompt_file" &&
+	grep -Fq 'gh_pr_edit_safe' "$prompt_file"; then
+	print_result "continuation prompt instructs repairing incomplete Runtime Testing metadata before ready (GH#43916)" 0
+else
+	print_result "continuation prompt instructs repairing incomplete Runtime Testing metadata before ready (GH#43916)" 1
+fi
 PCC_LINK_KIND="for"
 prompt_file=$(_prrts_write_prompt_file "owner/repo" "${TEST_ROOT}/repo" "42" "Continue existing work" "0" "fingerprint" "preview")
 if grep -Fq 'non-closing checkpoint linked to issue' "$prompt_file" &&

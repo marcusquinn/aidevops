@@ -40,7 +40,7 @@ Interactive PRs default to human-controlled merge. `pulse-merge.sh` only merges 
    - Global config: `orchestration.interactive_pr_auto_merge: true`
    - Per-repo `~/.config/aidevops/repos.json`: `"interactive_pr_auto_merge": true`
 
-Preference precedence: `hold-for-review` and draft state block first; `allow-auto-merge` is the PR-specific opt-in; an explicit env value overrides repo/global preferences; per-repo `repos.json` overrides global config; global default is `false`.
+Preference precedence: `hold-for-review` and draft state block first; `allow-auto-merge` is the PR-specific opt-in; an explicit env value overrides repo/global preferences; per-repo `repos.json` overrides global config; global default is `false`. Under the default preference (no explicit env/repo `false` override), an `origin:interactive` PR also passes once Pulse's idle handover (`origin:worker-takeover`) is live-verified (GH#43916): `AIDEVOPS_INTERACTIVE_PR_HANDOVER_MODE=enforce`, `AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE` enabled, no `no-takeover`/hold/review-fixes labels, a live `<!-- pulse-interactive-handover -->` PR comment authored by a write-authorized collaborator, and no active interactive reclaim (`status:claimed`, local claim stamp, or blocking hold label) on the linked closing issue. Unverified or bare `origin:worker-takeover` labels fail closed.
 
 Merge typically happens within one pulse cycle (4-10 minutes) after all checks go green and the PR is ready/non-draft. Installed review add-ons may respond during that window, but their timing is provider-dependent. Audit log line: `[pulse-merge] auto-merged origin:interactive PR #N (author=<login>, role=<role>)`.
 
