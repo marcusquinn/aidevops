@@ -72,7 +72,7 @@ TRUSTED_PLAINTEXT_PATTERNS = (
         re.I,
     ),
     re.compile(
-        r"^timestamp=.*\blevel=error\b.*(?:\bproviderid=|\bprovider\.quota\b|\bai\.error\.quotaexceeded\b|\berror=[\"']?providermodelnotfounderror:)",
+        r"^timestamp=.*\blevel=error\b.*(?:\bproviderid=|\bprovider\.quota\b|\bai\.error\.quotaexceeded\b)",
         re.I,
     ),
     re.compile(r"^forbidden: request was blocked by a gateway or proxy\.?", re.I),
@@ -121,9 +121,33 @@ def agy_stream_error_record(obj):
     return {"event_result": matched}
 
 
+_LOGFMT_PAIR_RE = re.compile(
+    r"""\s*([^\s=]+)=(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s"']*))(?=\s|$)"""
+)
+
+
+def _trusted_logfmt_model_not_found(line):
+    """Match top-level logfmt error=ProviderModelNotFoundError:... on level=error lines."""
+    stripped = line.strip()
+    if not stripped.lower().startswith("timestamp="):
+        return False
+    fields = {}
+    pos = 0
+    while pos < len(stripped):
+        match = _LOGFMT_PAIR_RE.match(stripped, pos)
+        if match is None:
+            return False
+        fields[match.group(1).lower()] = next(val for val in match.groups()[1:] if val is not None)
+        pos = match.end()
+    return (
+        fields.get("level", "").lower() == "error"
+        and fields.get("error", "").lower().startswith("providermodelnotfounderror:")
+    )
+
+
 def trusted_plaintext(line):
     """Return True when a non-JSON line matches a trusted runtime/provider error format."""
-    return any(pattern.search(line) for pattern in TRUSTED_PLAINTEXT_PATTERNS)
+    return _trusted_logfmt_model_not_found(line) or any(pattern.search(line) for pattern in TRUSTED_PLAINTEXT_PATTERNS)
 
 
 def trusted_legacy_record(obj):
