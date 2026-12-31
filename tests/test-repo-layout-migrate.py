@@ -1075,6 +1075,119 @@ class RepoLayoutMigrationTest(unittest.TestCase):
         self.assertEqual(head, self._git("rev-parse", "HEAD", cwd=framework))
         self.assertFalse((self.workspace / "marcusquinn").exists())
 
+    def test_out_of_repo_references_detected_guarded_and_reported(self) -> None:
+        import plistlib
+
+        # 1. OpenCode V2 runtime config with file:// plugin subpath (and JSONC comment + sibling non-match)
+        v2_cfg = self.home / ".aidevops/runtimes/opencode-v2/config/opencode/opencode.jsonc"
+        v2_cfg.parent.mkdir(parents=True)
+        v2_cfg.write_text(
+            "{\n"
+            "  // Runtime plugins\n"
+            f'  "plugins": ["file://{self.source}/packages/local-plugin", "file://{self.source}-other/plugin"],\n'
+            "}\n",
+            encoding="utf-8",
+        )
+        # 2. Buzz Desktop agent state with config.project and secret canary fields
+        buzz_identities = (
+            self.home / "Library/Application Support/xyz.block.buzz.desktop/agents/identities.json"
+        )
+        buzz_identities.parent.mkdir(parents=True)
+        buzz_identities.write_text(
+            json.dumps(
+                {
+                    "identities": [
+                        {
+                            "name": "project-agent",
+                            "private_key_nsec": "SECRET_NSEC_CANARY",
+                            "auth_tag": "AUTH_TAG_CANARY",
+                            "config": {"project": str(self.source)},
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        # 3. Personal custom/ script using home-relative (~) path plus secret canary
+        tilde_source = "~/" + str(self.source.relative_to(self.home))
+        custom_script = self.home / ".aidevops/agents/custom/scripts/deploy.sh"
+        custom_script.parent.mkdir(parents=True)
+        custom_script.write_text(
+            "#!/usr/bin/env bash\n"
+            f'REPO_DIR="{tilde_source}" # CANARY_SCRIPT_SECRET\n'
+            f'OTHER="{tilde_source}-other"\n',
+            encoding="utf-8",
+        )
+        # 4. LaunchAgent plist referencing moved repo plus secret canary env var
+        plist_path = self.home / "Library/LaunchAgents/sh.example.project.plist"
+        plist_path.parent.mkdir(parents=True)
+        plist_path.write_bytes(
+            plistlib.dumps(
+                {
+                    "Label": "sh.example.project",
+                    "WorkingDirectory": str(self.source),
+                    "EnvironmentVariables": {"API_KEY": "CANARY_PLIST_SECRET"},
+                }
+            )
+        )
+
+        # Plan detects all 4 categories and leaks zero secret canaries
+        summary = self._plan()
+        raw_plan = self.plan.read_text(encoding="utf-8")
+        payload = json.loads(raw_plan)
+        for canary in ("SECRET_NSEC_CANARY", "AUTH_TAG_CANARY", "CANARY_SCRIPT_SECRET", "CANARY_PLIST_SECRET"):
+            self.assertNotIn(canary, raw_plan)
+        self.assertEqual(summary["external_references_count"], 4)
+        self.assertTrue(summary["manual_follow_up_required"])
+        self.assertFalse(summary["external_references_acknowledged"])
+        categories = {item["category"]: item for item in payload["external_references"]}
+        self.assertEqual(
+            set(categories),
+            {"opencode-config", "buzz-agent-state", "custom-script", "scheduler-unit"},
+        )
+        self.assertEqual(categories["opencode-config"]["location"], "plugins[0]")
+        self.assertEqual(categories["buzz-agent-state"]["location"], "identities[0].config.project")
+        self.assertEqual(categories["custom-script"]["location"], "line:2")
+        self.assertEqual(categories["scheduler-unit"]["location"], "WorkingDirectory")
+        self.assertEqual(categories["opencode-config"]["suggested_destination"], str(self.destination))
+
+        # Apply refuses fail-closed without --allow-external-references
+        refused = self._run(
+            "apply", "--plan", str(self.plan), "--confirm", summary["plan_sha256"], check=False
+        )
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("Unacknowledged out-of-repo path references", refused.stderr)
+        self.assertIn("--allow-external-references", refused.stderr)
+        self.assertTrue(self.source.is_dir())
+        self.assertFalse(self.destination.exists())
+
+        # Re-planning with --allow-external-references permits apply and preserves receipt follow-up
+        acked_plan = json.loads(
+            self._run(
+                "plan",
+                "--workspace", str(self.workspace),
+                "--output", str(self.plan),
+                "--repos-json", str(self.repos_json),
+                "--tabby-config", str(self.tabby),
+                "--opencode-db", str(self.database),
+                "--isolated-root", str(self.isolated_root),
+                "--recovery-root", str(self.recovery_root),
+                "--state-dir", str(self.state),
+                "--include-registered-paths",
+                "--allow-external-references",
+            ).stdout
+        )
+        self.assertTrue(acked_plan["external_references_acknowledged"])
+        applied = json.loads(
+            self._run("apply", "--plan", str(self.plan), "--confirm", acked_plan["plan_sha256"]).stdout
+        )
+        self.assertEqual(applied["state"], "applied")
+        self.assertEqual(applied["external_references_count"], 4)
+        self.assertTrue(applied["manual_follow_up_required"])
+        status = self._receipt_status(applied["receipt_id"])
+        self.assertEqual(status["external_references_count"], 4)
+        self.assertEqual(len(status["manual_follow_up"]), 4)
+
     def _database_paths(self, path: Path) -> set[str]:
         with sqlite3.connect(path) as connection:
             project = connection.execute("SELECT worktree FROM project").fetchone()[0]

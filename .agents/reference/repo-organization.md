@@ -87,7 +87,16 @@ aidevops repos migrate-layout rollback --receipt <receipt-id> --confirm <receipt
 ```
 
 `plan` is non-mutating. It inventories dirty state, branches, stashes,
-submodules, linked worktrees, registrations, local consumers, and collisions.
+submodules, linked worktrees, registrations, local consumers, out-of-repo path
+references, and collisions. Out-of-repo reference discovery inspects OpenCode
+runtime configs (`opencode.json`/`opencode.jsonc`, including `file://` plugin
+entries), Buzz Desktop agent state (`identities.json`, `managed-agents.json`,
+and `custom_harnesses/*.json`), personal `~/.aidevops/agents/custom/` scripts,
+and user launchd/systemd definitions, recording only sanitized structural
+locations (never raw lines or secret values) in the plan and receipt. When any
+out-of-repo reference matches a planned move, `apply` refuses by default until
+the references are updated or the plan is regenerated with
+`--allow-external-references` to carry them as explicit manual follow-ups.
 Its summary also reports active-path consumers and the exact confirmed apply
 command to resume. When a source or destination is active, save a session
 checkpoint with `/checkpoint`, exit every process using either path, restart

@@ -25,14 +25,19 @@ retention window (default 7 days; env AIDEVOPS_REPO_LAYOUT_BACKUP_RETENTION_DAYS
 Pruned receipts keep their audit trail but rollback fails closed.
 
 Plan options:
-  --source PATH              Select an exact source repository (repeatable)
-  --include-registered-paths   Approve exact initialized_repos[].path retargets
-  --repos-json PATH           Override ~/.config/aidevops/repos.json
-  --tabby-config PATH         Include an existing Tabby config
-  --opencode-db PATH          Include an existing OpenCode database
-  --isolated-root PATH        Include isolated OpenCode databases below PATH
-  --recovery-root PATH        Include schema-v1 recovery markers below PATH
-  --state-dir PATH            Override the private receipt directory
+  --source PATH                  Select an exact source repository (repeatable)
+  --include-registered-paths     Approve exact initialized_repos[].path retargets
+  --allow-external-references    Acknowledge out-of-repo references as manual follow-ups
+  --repos-json PATH              Override ~/.config/aidevops/repos.json
+  --tabby-config PATH            Include an existing Tabby config
+  --opencode-db PATH             Include an existing OpenCode database
+  --isolated-root PATH           Include isolated OpenCode databases below PATH
+  --recovery-root PATH           Include schema-v1 recovery markers below PATH
+  --opencode-config PATH         Override OpenCode runtime config(s) to scan (repeatable)
+  --buzz-app-data-dir PATH       Override Buzz Desktop app-data dir(s) to scan (repeatable)
+  --custom-dir PATH              Override ~/.aidevops/agents/custom directory to scan
+  --launch-agents-dir PATH       Override user launchd/systemd unit directory to scan
+  --state-dir PATH               Override the private receipt directory
 
 The plan command never mutates repositories or consumers. Apply and rollback
 require the exact SHA-256 printed by plan/status and fail closed on drift.
