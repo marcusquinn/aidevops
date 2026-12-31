@@ -535,7 +535,7 @@ seed_archivable_rows() {
 	local work_dir="$1"
 	local task_id=""
 	# The archiver only moves rows under a "## " section heading.
-	printf -- '## Backlog\n\n- [x] t40 Archived done task #bug ref:GH#40 completed:2026-01-05\n- [-] t41 Archived declined task #bug ref:GH#41 declined:2026-01-06\n- [ ] t42 Open task #bug ref:GH#42\n' \
+	printf -- '## Backlog\n\n- [x] t40 Archived done task #bug ref:GH#40 completed:2026-01-05\n- [-] t41 Archived declined task #bug declined:2026-01-06\n- [ ] t42 Open task #bug ref:GH#42\n' \
 		>>"${work_dir}/TODO.md"
 	for task_id in t40 t41 t42 t43; do
 		printf 'What: %s brief\n' "$task_id" >"${work_dir}/todo/tasks/${task_id}-brief.md"

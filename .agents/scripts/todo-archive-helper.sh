@@ -480,7 +480,9 @@ todo_archive_prune_briefs() {
 			continue
 		fi
 		# Any remaining TODO.md mention (open row, blocked-by, brief link) keeps it.
-		if grep -qE "(^|[^0-9.])${task_id}([^0-9.]|$)" "${repo_path}/TODO.md"; then
+		# The archive high-water marker is bookkeeping, not a reference.
+		if grep -v '<!-- todo-archive: high-water=' "${repo_path}/TODO.md" |
+			grep -qE "(^|[^0-9.])${task_id}([^0-9.]|$)"; then
 			kept_ref=$((kept_ref + 1))
 			continue
 		fi
