@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.496] - 2026-12-31
+
+### Fixed
+
+- allow verified origin:worker-takeover handovers through interactive auto-merge gate (#43917)
+- preserve OpenCode 2.7 tool_state during archive and restore (#43904)
+- require identifier boundaries in miner workflow-stem tracker match (GH#43914) (#43915)
+- keep task prefixes visible before inline comments (t2103) (#43905)
+- normalise self-alerting tracker match in gh-failure-miner (GH#43912) (#43913)
+- retain linked declined rows until closure is confirmed (GH#43908) (#43909)
+
 ## [3.39.495] - 2026-12-30
 
 ### Changed
