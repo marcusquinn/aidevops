@@ -617,8 +617,12 @@ log_framework_issue() {
 		create_args+=(--label "$create_label")
 	done
 
-	local issue_url
-	issue_url=$(gh_create_issue "${create_args[@]}" 2>&1) || {
+	local issue_url presigned_footer=""
+	# GH#43928: body was pre-signed in-process by _append_signature_footer.
+	if declare -F _gh_wrapper_presigned_footer >/dev/null 2>&1; then
+		presigned_footer=$(_gh_wrapper_presigned_footer "$body")
+	fi
+	issue_url=$(_GH_WRAPPER_PREGENERATED_FOOTER="$presigned_footer" gh_create_issue "${create_args[@]}" 2>&1) || {
 		log_error "Failed to create issue: $issue_url"
 		return 1
 	}

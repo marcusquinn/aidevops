@@ -160,9 +160,14 @@ _push_create_issue() {
 	# server-side. Treat empty URL or non-zero exit as a soft failure and attempt
 	# a recovery lookup before declaring an error. Stderr is merged into the
 	# combined output for diagnostics without requiring a temp file.
-	local url gh_exit combined
+	local url gh_exit combined presigned_footer=""
+	# GH#43928: body was pre-signed in-process by compose_issue_body; hand the
+	# footer to the gh issue create shim so creator labels are attached.
+	if declare -F _gh_wrapper_presigned_footer >/dev/null 2>&1; then
+		presigned_footer=$(_gh_wrapper_presigned_footer "$body")
+	fi
 	{
-		combined=$(gh issue create "${args[@]}" 2>&1) # aidevops-allow: raw-gh-wrapper
+		combined=$(_GH_WRAPPER_PREGENERATED_FOOTER="$presigned_footer" gh issue create "${args[@]}" 2>&1) # aidevops-allow: raw-gh-wrapper
 		gh_exit=$?
 	} || true
 	# t3039: REST fallback when GraphQL is exhausted.

@@ -207,8 +207,13 @@ _create_github_issue_fallback() {
 	# the wrapper (avoids duplicate-label injection, t3039).
 	[[ -n "$labels" ]] && create_args+=(--label "$labels")
 
-	local issue_url
+	local issue_url presigned_footer=""
+	# GH#43928: body was pre-signed in-process by _compose_issue_body.
+	if declare -F _gh_wrapper_presigned_footer >/dev/null 2>&1; then
+		presigned_footer=$(_gh_wrapper_presigned_footer "$body")
+	fi
 	if ! issue_url=$(AIDEVOPS_GH_SKIP_AUTO_ASSIGNMENT="$skip_wrapper_auto_assignment" \
+		_GH_WRAPPER_PREGENERATED_FOOTER="$presigned_footer" \
 		gh_create_issue "${create_args[@]}" 2>&1); then
 		log_warn "Failed to create GitHub issue: $issue_url"
 		return 1

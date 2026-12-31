@@ -444,6 +444,18 @@ _gh_wrapper_has_rendered_sig_footer() {
 	return $?
 }
 
+# GH#43928: trusted in-process helpers that pre-sign a body (via
+# gh-signature-helper.sh footer) call this with that body to hand the rendered
+# footer to gh_create_issue, which consumes and clears it once. Never call it
+# with externally supplied/forwarded bodies (GH#43868 trust boundary).
+# Prints nothing and returns 0 when the body has no rendered footer.
+_gh_wrapper_presigned_footer() {
+	local body="${1:-}"
+	_gh_wrapper_has_rendered_sig_footer <<<"$body" || return 0
+	printf '%s\n' "$body" | LC_ALL=C awk '$0 == "<!-- aidevops:sig -->" { f = 1 } f { print }'
+	return 0
+}
+
 _gh_wrapper_auto_sig_close_comment() {
 	local sig_helper="$1"
 	shift
