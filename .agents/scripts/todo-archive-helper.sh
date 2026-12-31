@@ -473,6 +473,9 @@ todo_archive_prune_briefs() {
 		}
 	' >"${work_dir}/candidates"
 
+	local todo_body=""
+	todo_body=$(grep -vE '^[[:space:]]*<!-- todo-archive: high-water=t[0-9]+(;[^<>]*)? -->[[:space:]]*$' "${repo_path}/TODO.md" || true)
+
 	while read -r task_id issue; do
 		[[ -f "${tasks_dir}/${task_id}-brief.md" ]] || continue
 		if [[ "$issue" != "-" ]] && grep -qx "$issue" "${work_dir}/open"; then
@@ -480,7 +483,8 @@ todo_archive_prune_briefs() {
 			continue
 		fi
 		# Any remaining TODO.md mention (open row, blocked-by, brief link) keeps it.
-		if grep -qE "(^|[^0-9.])${task_id}([^0-9.]|$)" "${repo_path}/TODO.md"; then
+		# The archive high-water marker is bookkeeping, not a reference.
+		if grep -qE "(^|[^0-9.])${task_id}([^0-9.]|$)" <<<"$todo_body"; then
 			kept_ref=$((kept_ref + 1))
 			continue
 		fi
