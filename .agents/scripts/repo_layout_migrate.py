@@ -35,6 +35,11 @@ from repo_layout_common import (
     run as run,
     sha256_bytes as sha256_bytes,
 )
+from repo_layout_references import (
+    assert_external_references_acknowledged,
+    discover_external_references,
+    external_reference_summary,
+)
 from repo_layout_repository import (
     REMOTE_RE as REMOTE_RE,
     discover_repositories as discover_repositories,
@@ -343,6 +348,7 @@ def plan_command(args: argparse.Namespace) -> int:
 
     mappings = migration_mappings(repositories)
     consumers = plan_consumers(args, mappings)
+    external_references = discover_external_references(args, mappings)
     state_dir = (
         expand_path(args.state_dir)
         if args.state_dir
@@ -356,6 +362,8 @@ def plan_command(args: argparse.Namespace) -> int:
         "workspace": str(workspace),
         "workspace_device": workspace.stat().st_dev,
         "registered_paths_approved": bool(args.include_registered_paths),
+        "external_references": external_references,
+        "external_references_acknowledged": bool(args.allow_external_references),
         "repositories": repositories,
         "exclusions": exclusions,
         "consumers": consumers,
@@ -387,6 +395,7 @@ def plan_command(args: argparse.Namespace) -> int:
             {
                 "active_path_consumers": active_path_consumers,
                 "active_path_handoff_required": active_path_consumers > 0,
+                **external_reference_summary(plan),
                 "plan": str(output),
                 "plan_sha256": plan["plan_sha256"],
                 "moves": len(repositories),
@@ -1260,6 +1269,7 @@ def apply_command(args: argparse.Namespace) -> int:
     plan_path = expand_path(args.plan)
     plan = load_json(plan_path)
     validate_plan(plan, args.confirm)
+    assert_external_references_acknowledged(plan)
     receipt_id, receipt_dir, journal = receipt_paths(plan)
     private_directory(receipt_dir)
     lock = acquire_lock(plan, receipt_id)
@@ -1790,7 +1800,7 @@ def locate_receipt(receipt: str, state_dir: str | None) -> tuple[str, Path, Path
 
 def receipt_status(receipt_id: str, directory: Path, journal: Path) -> dict[str, Any]:
     """Return machine-readable receipt state and its current confirmation hash."""
-    _plan, events = validate_receipt_bundle(receipt_id, directory, journal)
+    plan, events = validate_receipt_bundle(receipt_id, directory, journal)
     completed = done_keys(events)
     if "migration:rolled-back" in completed:
         state = "rolled-back"
@@ -1821,6 +1831,7 @@ def receipt_status(receipt_id: str, directory: Path, journal: Path) -> dict[str,
         "receipt_sha256": file_sha256(journal),
         "receipt_directory": str(directory),
         "next_actions": next_actions,
+        **external_reference_summary(plan),
     }
 
 
@@ -2060,11 +2071,16 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--output", required=True)
     plan.add_argument("--source", action="append", help="Exact source repository; repeat for a scoped plan")
     plan.add_argument("--include-registered-paths", action="store_true")
+    plan.add_argument("--allow-external-references", action="store_true")
     plan.add_argument("--repos-json")
     plan.add_argument("--tabby-config")
     plan.add_argument("--opencode-db")
     plan.add_argument("--isolated-root")
     plan.add_argument("--recovery-root")
+    plan.add_argument("--opencode-config", action="append")
+    plan.add_argument("--buzz-app-data-dir", action="append")
+    plan.add_argument("--custom-dir")
+    plan.add_argument("--launch-agents-dir")
     plan.add_argument("--state-dir")
     plan.add_argument("--discovery-lib", required=True)
     plan.set_defaults(handler=plan_command)
