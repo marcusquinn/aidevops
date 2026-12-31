@@ -365,6 +365,35 @@ check_classification \
 	'Docs example: timestamp=2026-12-31T11:02:42.942Z level=ERROR run=e4362ad0 message=failed error="ProviderModelNotFoundError: Model not found: openai/gpt-6.2-terra"' \
 	"local_error" "" "" "" "default_local"
 
+# GH#43935: Logfmt ProviderModelNotFoundError matching must require the
+# top-level error field on a level=error line, ignoring embedded tokens in
+# quoted message values, escaped quotes, similarly named fields, or non-error
+# levels.
+check_classification \
+	"opencode_error_log_embedded_error_in_quoted_message_ignored" \
+	'timestamp=2026-12-31T11:02:42Z level=ERROR message="Tool reported error=ProviderModelNotFoundError: openai/gpt-6.2-terra" error="LocalError: failed to write file"' \
+	"local_error" "" "" "" "default_local"
+
+check_classification \
+	"opencode_error_log_previous_error_field_ignored" \
+	'timestamp=2026-12-31T11:02:42Z level=ERROR previous-error="ProviderModelNotFoundError: Model not found: openai/gpt-6.2-terra" error="LocalError: failed"' \
+	"local_error" "" "" "" "default_local"
+
+check_classification \
+	"opencode_error_log_escaped_quote_in_message_ignored" \
+	'timestamp=2026-12-31T11:02:42Z level=ERROR message="Tool reported \"error=ProviderModelNotFoundError: openai/gpt-6.2-terra\"" error="LocalError: failed"' \
+	"local_error" "" "" "" "default_local"
+
+check_classification \
+	"opencode_info_log_with_embedded_level_error_ignored" \
+	'timestamp=2026-12-31T11:02:42Z level=INFO message="level=error" error="ProviderModelNotFoundError: Model not found: openai/gpt-6.2-terra"' \
+	"local_error" "" "" "" "default_local"
+
+check_classification \
+	"opencode_error_log_single_quoted_provider_model_not_found" \
+	"timestamp=2026-12-31T11:02:42Z level=ERROR error='ProviderModelNotFoundError: Model not found: openai/gpt-6.2-terra'" \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
 check_classification \
 	"opencode_model_not_found_in_tool_output_ignored" \
 	'{"type":"tool_use","part":{"state":{"output":"Model not found: openai/gpt-6.2-terra. Did you mean: gpt-5.6-terra?"}}}' \

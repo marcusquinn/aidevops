@@ -72,7 +72,7 @@ TRUSTED_PLAINTEXT_PATTERNS = (
         re.I,
     ),
     re.compile(
-        r"^timestamp=.*\blevel=error\b.*(?:\bproviderid=|\bprovider\.quota\b|\bai\.error\.quotaexceeded\b|\berror=[\"']?providermodelnotfounderror:)",
+        r"^timestamp=.*\blevel=error\b.*(?:\bproviderid=|\bprovider\.quota\b|\bai\.error\.quotaexceeded\b)",
         re.I,
     ),
     re.compile(r"^forbidden: request was blocked by a gateway or proxy\.?", re.I),
@@ -121,9 +121,71 @@ def agy_stream_error_record(obj):
     return {"event_result": matched}
 
 
+def _read_logfmt_quoted(line, start):
+    quote = line[start]
+    i = start + 1
+    chars = []
+    while i < len(line):
+        ch = line[i]
+        if ch == "\\" and i + 1 < len(line):
+            chars.append(line[i + 1])
+            i += 2
+            continue
+        if ch == quote:
+            i += 1
+            if i < len(line) and not line[i].isspace():
+                return None, i
+            return "".join(chars), i
+        chars.append(ch)
+        i += 1
+    return None, i
+
+
+def _parse_logfmt_fields(line):
+    """Parse top-level logfmt key=value pairs from a single line."""
+    fields = {}
+    i = 0
+    n = len(line)
+    while i < n:
+        while i < n and line[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        key_start = i
+        while i < n and not line[i].isspace() and line[i] != "=":
+            i += 1
+        key = line[key_start:i]
+        if i >= n or line[i] != "=":
+            continue
+        i += 1
+        if i < n and line[i] in ('"', "'"):
+            val, i = _read_logfmt_quoted(line, i)
+            if val is None:
+                return {}
+        else:
+            val_start = i
+            while i < n and not line[i].isspace():
+                i += 1
+            val = line[val_start:i]
+        if key:
+            fields[key.lower()] = val
+    return fields
+
+
+def _trusted_logfmt_model_not_found(line):
+    """Match top-level logfmt error=ProviderModelNotFoundError:... on level=error lines."""
+    if not line.lower().startswith("timestamp="):
+        return False
+    fields = _parse_logfmt_fields(line)
+    return (
+        fields.get("level", "").lower() == "error"
+        and fields.get("error", "").lower().startswith("providermodelnotfounderror:")
+    )
+
+
 def trusted_plaintext(line):
     """Return True when a non-JSON line matches a trusted runtime/provider error format."""
-    return any(pattern.search(line) for pattern in TRUSTED_PLAINTEXT_PATTERNS)
+    return _trusted_logfmt_model_not_found(line) or any(pattern.search(line) for pattern in TRUSTED_PLAINTEXT_PATTERNS)
 
 
 def trusted_legacy_record(obj):
