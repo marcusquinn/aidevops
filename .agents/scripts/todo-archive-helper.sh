@@ -474,7 +474,7 @@ todo_archive_prune_briefs() {
 	' >"${work_dir}/candidates"
 
 	local todo_body=""
-	todo_body=$(grep -v '<!-- todo-archive: high-water=' "${repo_path}/TODO.md" || true)
+	todo_body=$(grep -vE '^[[:space:]]*<!-- todo-archive: high-water=t[0-9]+(;[^<>]*)? -->[[:space:]]*$' "${repo_path}/TODO.md" || true)
 
 	while read -r task_id issue; do
 		[[ -f "${tasks_dir}/${task_id}-brief.md" ]] || continue
