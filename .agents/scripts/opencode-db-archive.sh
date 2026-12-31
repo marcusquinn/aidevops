@@ -1243,6 +1243,7 @@ _archive_inbox_table_bytes_expr() {
 	session_pending) _archive_len_expr data ;;
 	instruction_entry) _archive_len_expr value ;;
 	instruction_state) printf '%s + %s\n' "$(_archive_len_expr initial_values)" "$(_archive_len_expr current_values)" ;;
+	tool_state) printf '%s + %s + %s\n' "$(_archive_len_expr model)" "$(_archive_len_expr baseline)" "$(_archive_len_expr changes)" ;;
 	session_part) _archive_len_expr data ;;
 	session_asset) _archive_len_expr text ;;
 	blob_v2 | codemode_repl_session) printf 'COALESCE(bytes, 0)\n' ;;

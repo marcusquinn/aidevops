@@ -14,13 +14,12 @@ OPENCODE_ARCHIVE_SCHEMA_MODE_REQUIRED="required"
 # 20260910120000_clear_v1_session_permission). instruction_blob, kv, worktree and
 # session_v2 have no session_id column and are never session-scoped.
 OPENCODE_ARCHIVE_INBOX_SESSION_TABLES="session_inbox session_pending instruction_entry instruction_state"
-# Session-scoped tables added in OpenCode 2.4.x–2.6.x V2 (migrations
-# 20261029002625_session_part through blob_ref_v2).
+# Session-scoped tables added in OpenCode 2.4.x–2.7.x V2.
 # Ordered after session_message / blob / blob_v2 / codemode_repl_blob for
 # FK-safe copies (blob_ref_v2 references blob_v2(id)).
 # artifact and automation carry nullable session_id with project_id NOT NULL and
 # no FK to session_v2; they are project-owned and never archived with a session.
-OPENCODE_ARCHIVE_V2_SESSION_TABLES="session_part blob_ref blob_v2 blob_ref_v2 session_asset codemode_repl_session codemode_repl_blob_ref job"
+OPENCODE_ARCHIVE_V2_SESSION_TABLES="session_part blob_ref blob_v2 blob_ref_v2 session_asset codemode_repl_session codemode_repl_blob_ref job tool_state"
 OPENCODE_ARCHIVE_V2_BLOB_TABLES="blob codemode_repl_blob"
 
 opencode_db_file_signature() {
@@ -319,6 +318,7 @@ opencode_archive_table_schema_supported() {
 	session_pending) supported="id,session_id,type,data,delivery,admitted_seq,time_created" ;;
 	instruction_entry) supported="session_id,key,value,removed,time_created,time_updated" ;;
 	instruction_state) supported="session_id,epoch_start,through_seq,initial_values,current_values" ;;
+	tool_state) supported="session_id,model,epoch_start,baseline,changes" ;;
 	blob) supported="hash,mime,bytes,width,height,data,time_created" ;;
 	blob_ref) supported="session_id,message_id,hash,seq" ;;
 	blob_v2) supported="id,session_id,hash,mime,bytes,name,width,height,duration_ms,metadata,time_created,time_updated" ;;
@@ -416,7 +416,7 @@ opencode_archive_schema_supported() {
 	local inbox_generation=0
 	local schema_kind=""
 	local known_session_tables_sql="'message','part','todo','session_share','session_message','session_input','session_context_epoch','session_inbox','session_pending','instruction_entry','instruction_state'"
-	local v2_known_session_tables_sql="'session_part','blob_ref','blob_v2','blob_ref_v2','session_asset','codemode_repl_session','codemode_repl_blob_ref','job','artifact','automation'"
+	local v2_known_session_tables_sql="'session_part','blob_ref','blob_v2','blob_ref_v2','session_asset','codemode_repl_session','codemode_repl_blob_ref','job','tool_state','artifact','automation'"
 
 	OPENCODE_ARCHIVE_SCHEMA_ERROR_TABLE=""
 	OPENCODE_ARCHIVE_SCHEMA_ERROR_ACTUAL=""
