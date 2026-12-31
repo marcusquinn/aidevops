@@ -493,6 +493,7 @@ _compose_issue_subtasks() {
 _compose_issue_html_notes_and_footer() {
 	local body="$1"
 	local first_line="$2"
+	local mode="${3:-update}"
 
 	# Match HTML comments — use sed to extract content between <!-- and -->
 	# Handles comments containing > characters (e.g., "use a -> b pattern")
@@ -502,7 +503,12 @@ _compose_issue_html_notes_and_footer() {
 
 	body="$body"$'\n\n'"---"$'\n'"*Synced from TODO.md by issue-sync-helper.sh*"
 
-	# t1899: Append provenance signature footer (AGENTS.md signature rule)
+	# Creation signs once at the write boundary. Refresh/enrich still need
+	# the complete signed body to preserve the boundary with later additions.
+	if [[ "$mode" == create ]]; then
+		printf '%s\n' "$body"
+		return 0
+	fi
 	local sig_helper
 	sig_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-signature-helper.sh"
 	if [[ -x "$sig_helper" ]]; then
@@ -713,9 +719,11 @@ _compose_issue_brief() {
 # Arguments:
 #   $1 - task_id
 #   $2 - project_root
+#   $3 - create to defer signing until publication (default: update)
 compose_issue_body() {
 	local task_id="$1"
 	local project_root="$2"
+	local mode="${3:-update}"
 
 	local todo_file="$project_root/TODO.md"
 	if [[ ! -f "$todo_file" ]]; then
@@ -775,7 +783,7 @@ compose_issue_body() {
 	body=$(_compose_issue_sections "$body" "$block" "$description" "$blocked_by" "$blocks" "$plan_section" "$task_id" "$project_root") || return 1
 
 	# HTML implementation notes and footer
-	body=$(_compose_issue_html_notes_and_footer "$body" "$first_line")
+	body=$(_compose_issue_html_notes_and_footer "$body" "$first_line" "$mode")
 
 	echo "$body"
 	return 0

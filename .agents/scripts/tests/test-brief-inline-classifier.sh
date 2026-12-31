@@ -528,17 +528,16 @@ fi
 
 # Test C3: brief exists → body contains sentinel footer (so enrich can refresh)
 result=$(_compose_issue_body "t9010: test task title" "terse" 2>/dev/null)
-if [[ "$result" == *"Synced from TODO.md by issue-sync-helper.sh"* ]]; then
-	pass "C3 brief-composed body contains sentinel footer for future enrichment"
+if [[ "$result" == *"Synced from TODO.md by issue-sync-helper.sh"* && "$result" != *'<!-- aidevops:sig -->'* ]]; then
+	pass "C3 brief retains the sync sentinel but defers signing to creation"
 else
-	fail "C3 sentinel footer present" \
-		"expected 'Synced from TODO.md by issue-sync-helper.sh' in body"
+	fail "C3 brief signing boundary" "expected sync sentinel without a pre-rendered signature"
 fi
 
 # Test C4: no brief + description → fallback still points at brief workflow
 result=$(_compose_issue_body "t9011: other task" "just a description" 2>/dev/null)
 rc=$?
-if [[ $rc -eq 0 ]] && [[ "$result" == *"just a description"* ]] && [[ "$result" != *"## Task Brief"* ]] && [[ "$result" == *"## Brief Workflow"* ]]; then
+if [[ $rc -eq 0 && "$result" != *'<!-- aidevops:sig -->'* ]] && [[ "$result" == *"just a description"* ]] && [[ "$result" != *"## Task Brief"* ]] && [[ "$result" == *"## Brief Workflow"* ]]; then
 	pass "C4 no brief + description → fallback body includes brief workflow reference"
 else
 	fail "C4 no-brief fallback" \

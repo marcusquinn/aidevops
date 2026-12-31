@@ -322,7 +322,7 @@ _complexity_scan_md_file_status() {
 	return 0
 }
 
-# Build the full issue body for an agent doc: base body + optional recheck note + sig footer.
+# Build the issue body for an agent doc: base body + optional recheck note.
 # Arguments: $1 - file_path, $2 - line_count, $3 - topic_label,
 #            $4 - recheck_mode (none, recheck, repeat), $5 - state_file
 # Output: full issue body to stdout
@@ -355,15 +355,16 @@ This file was previously simplified (PR #${prev_pr}) but has since been modified
 		fi
 	fi
 
-	# Append signature footer. The pulse-wrapper runs as standalone bash via
-	# launchd (not inside OpenCode), so --no-session skips session DB lookups.
-	# Pass elapsed time and 0 tokens to show honest stats (GH#13099).
-	local sig_footer="" _pulse_elapsed=""
-	_pulse_elapsed=$(($(date +%s) - PULSE_START_EPOCH))
-	sig_footer=$("${HOME}/.aidevops/agents/scripts/gh-signature-helper.sh" footer \
-		--body "$issue_body" --cli "OpenCode" --no-session \
-		--tokens 0 --time "$_pulse_elapsed" --session-type routine 2>/dev/null || true)
-	printf '%s%s' "$issue_body" "$sig_footer"
+	printf '%s' "$issue_body"
+	return 0
+}
+
+# Preserve no-session, zero-token accounting (GH#13099), but let the wrapper
+# generate both the signature and creator labels from this same invocation.
+_complexity_create_routine_issue() {
+	local elapsed
+	elapsed=$(($(date +%s) - PULSE_START_EPOCH))
+	AIDEVOPS_SIG_CLI=OpenCode _GH_ISSUE_ROUTINE_SECONDS="$elapsed" gh_create_issue "$@" || return 1
 	return 0
 }
 
@@ -439,14 +440,14 @@ _complexity_scan_process_single_md_file() {
 	# assignment. Self-assigning creates a phantom claim that triggers stale recovery.
 	if [[ "$recheck_mode" != none ]]; then
 		# shellcheck disable=SC2086
-		gh_create_issue --repo "$aidevops_slug" \
+		_complexity_create_routine_issue --repo "$aidevops_slug" \
 			--title "$issue_title" \
 			--label "$SIMPLIFICATION_DEBT_LABEL" $review_label --label "$SIMPLIFICATION_AUTO_DISPATCH_LABEL" --label "$SIMPLIFICATION_STATUS_AVAILABLE_LABEL" \
 			--label "$SIMPLIFICATION_ORIGIN_WORKER_LABEL" --label "$SIMPLIFICATION_TIER_STANDARD_LABEL" --label "recheck-simplicity" \
 			--body "$issue_body" >/dev/null 2>&1 && create_ok=true
 	else
 		# shellcheck disable=SC2086
-		gh_create_issue --repo "$aidevops_slug" \
+		_complexity_create_routine_issue --repo "$aidevops_slug" \
 			--title "$issue_title" \
 			--label "$SIMPLIFICATION_DEBT_LABEL" $review_label --label "$SIMPLIFICATION_AUTO_DISPATCH_LABEL" --label "$SIMPLIFICATION_STATUS_AVAILABLE_LABEL" \
 			--label "$SIMPLIFICATION_ORIGIN_WORKER_LABEL" --label "$SIMPLIFICATION_TIER_STANDARD_LABEL" \
@@ -522,7 +523,7 @@ _complexity_scan_create_md_issues() {
 	return 0
 }
 
-# Build issue body for a shell file complexity finding, with signature footer appended.
+# Build the shell complexity report. Its signature is added at creation.
 # Arguments: $1 - file_path, $2 - violation_count, $3 - details (function-detail text)
 # Output: full body to stdout
 # Returns: 0 always
@@ -574,13 +575,7 @@ This is an automated scan. The function lengths are factual, but the best decomp
 
 ${review_instructions}"
 
-	# Append signature footer (--no-session + elapsed time, GH#13099)
-	local sig_footer="" _pulse_elapsed=""
-	_pulse_elapsed=$(($(date +%s) - PULSE_START_EPOCH))
-	sig_footer=$("${HOME}/.aidevops/agents/scripts/gh-signature-helper.sh" footer \
-		--body "$issue_body" --cli "OpenCode" --no-session \
-		--tokens 0 --time "$_pulse_elapsed" --session-type routine 2>/dev/null || true)
-	printf '%s%s' "$issue_body" "$sig_footer"
+	printf '%s' "$issue_body"
 	return 0
 }
 
@@ -620,7 +615,7 @@ _complexity_scan_sh_create_issue() {
 	fi
 	# t1955: Don't self-assign — let dispatch_with_dedup handle assignment.
 	# shellcheck disable=SC2086
-	if gh_create_issue --repo "$aidevops_slug" \
+	if _complexity_create_routine_issue --repo "$aidevops_slug" \
 		--title "$issue_title" \
 		--label "$SIMPLIFICATION_DEBT_LABEL" $review_label_sh --label "$SIMPLIFICATION_AUTO_DISPATCH_LABEL" \
 		--label "$SIMPLIFICATION_STATUS_AVAILABLE_LABEL" --label "$SIMPLIFICATION_ORIGIN_WORKER_LABEL" --label "$SIMPLIFICATION_TIER_STANDARD_LABEL" \

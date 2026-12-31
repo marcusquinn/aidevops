@@ -304,7 +304,7 @@ _push_process_task() {
 	fi
 
 	local body=""
-	if ! body=$(compose_issue_body "$task_id" "$project_root"); then
+	if ! body=$(compose_issue_body "$task_id" "$project_root" create); then
 		print_error "Refusing push for $task_id — issue body composition failed"
 		return 1
 	fi
