@@ -160,8 +160,7 @@ _create_github_issue_fallback() {
 	# Fallback: bare issue creation with structured body.
 	# t3039: use gh_create_issue (REST-aware wrapper, from shared-gh-wrappers.sh sourced
 	# transitively via shared-constants.sh) instead of raw gh issue create so that issue
-	# creation succeeds even when GraphQL is exhausted (the "fallback also uses GraphQL"
-	# failure mode observed at GraphQL=0/5000).
+	# creation succeeds even when GraphQL is exhausted (GraphQL=0/5000).
 	local create_args=(--title "$title")
 	# Pass --repo explicitly so the REST fallback path inside gh_create_issue
 	# can build the /repos/{owner}/{repo}/issues endpoint without relying on cwd
@@ -207,11 +206,8 @@ _create_github_issue_fallback() {
 	# the wrapper (avoids duplicate-label injection, t3039).
 	[[ -n "$labels" ]] && create_args+=(--label "$labels")
 
-	local issue_url presigned_footer=""
-	# GH#43928: body was pre-signed in-process by _compose_issue_body.
-	if declare -F _gh_wrapper_presigned_footer >/dev/null 2>&1; then
-		presigned_footer=$(_gh_wrapper_presigned_footer "$body")
-	fi
+	local issue_url presigned_footer # GH#43928: in-process pre-signed body
+	presigned_footer=$(_gh_wrapper_presigned_footer "$body" 2>/dev/null || true)
 	if ! issue_url=$(AIDEVOPS_GH_SKIP_AUTO_ASSIGNMENT="$skip_wrapper_auto_assignment" \
 		_GH_WRAPPER_PREGENERATED_FOOTER="$presigned_footer" \
 		gh_create_issue "${create_args[@]}" 2>&1); then
