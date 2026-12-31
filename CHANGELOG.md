@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.498] - 2026-12-31
+
+### Added
+
+- detect and gate out-of-repo path references in migrate-layout (#43931)
+
+### Fixed
+
+- detect and archive orphaned workflow skills and clean empty OpenCode skill dirs (#43930)
+
 ## [3.39.497] - 2026-12-31
 
 ### Fixed
