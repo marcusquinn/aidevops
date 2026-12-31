@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.499] - 2026-12-31
+
+### Added
+
+- Add /remove-anthropic with an offline audit and confirmed local opt-out (#43934)
+
+### Fixed
+
+- sign once and apply creator labels at issue creation (#43929)
+- parse logfmt top-level error field for ProviderModelNotFoundError (#43936)
+
 ## [3.39.498] - 2026-12-31
 
 ### Added
