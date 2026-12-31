@@ -271,7 +271,7 @@ _interactive_pr_repo_auto_merge_setting() {
 		return 0
 	fi
 	value=$(jq -r --arg slug "$repo_slug" '
-		first(.initialized_repos[]? | select(.slug == $slug) | .interactive_pr_auto_merge // empty) // empty
+		first(.initialized_repos[]? | select(.slug == $slug) | .interactive_pr_auto_merge | select(. != null and . != "") | tostring) // empty
 	' "$repos_json" 2>/dev/null) || value=""
 	printf '%s\n' "$value"
 	return 0
@@ -351,32 +351,44 @@ _interactive_pr_takeover_handover_verified() {
 }
 
 #######################################
-# #aidevops:trust-boundary GH#43916: confirm a handed-over PR's linked closing
-# issue has not been reclaimed interactively (status:claimed or local claim
-# stamp) and carries no blocking hold/opt-out label. A completed continuation
-# worker's status:in-review + runner assignee remains eligible.
+# #aidevops:trust-boundary GH#43916: confirm every native closing issue linked
+# to a handed-over PR (body or sidebar, same-repo or cross-repo) has not been
+# reclaimed interactively (status:claimed, lockdown no-auto-dispatch, or local
+# claim stamp) and carries no blocking hold/opt-out label. A completed
+# continuation worker's status:in-review + runner assignee remains eligible.
 # Args: $1=pr_number, $2=repo_slug
-# Returns: 0=clear, 1=reclaimed, held, closed, or lookup failure
+# Returns: 0=clear, 1=reclaimed, held, closed, malformed, or lookup failure
 #######################################
 _interactive_pr_takeover_linked_issue_clear() {
 	local pr_number="$1" repo_slug="$2"
-	local linked_issue="" stamp_path="" issue_meta=""
-	if declare -F _extract_linked_issue >/dev/null 2>&1; then
-		linked_issue=$(_extract_linked_issue "$pr_number" "$repo_slug" 2>/dev/null) || return 1
-	else
-		linked_issue=$(gh pr view "$pr_number" --repo "$repo_slug" --json closingIssuesReferences \
-			--jq '[.closingIssuesReferences[]? | .number | numbers] | if length == 0 then "" elif length == 1 then (.[0] | tostring) else error("ambiguous") end' 2>/dev/null) || return 1
-	fi
-	[[ -n "$linked_issue" ]] || return 0
-	[[ "$linked_issue" =~ ^[1-9][0-9]*$ ]] || return 1
-	stamp_path="${CLAIM_STAMP_DIR:-$HOME/.aidevops/.agent-workspace/interactive-claims}/${repo_slug//\//-}-${linked_issue}.json"
-	[[ ! -f "$stamp_path" ]] || return 1
-	issue_meta=$(gh api "repos/${repo_slug}/issues/${linked_issue}" \
-		--jq '{state, labels: [.labels[]? | (.name? // .) | strings]}' 2>/dev/null) || return 1
-	printf '%s' "$issue_meta" | jq -e '
-		.state == "open" and
-		(.labels | any(. == "status:claimed" or . == "no-takeover" or . == "hold-for-review" or . == "needs-maintainer-review") | not)
-	' >/dev/null 2>&1 || return 1
+	local refs_json="" refs_lines="" ref_repo="" ref_num="" stamp_path="" issue_meta=""
+	refs_json=$(gh pr view "$pr_number" --repo "$repo_slug" --json closingIssuesReferences 2>/dev/null) || return 1
+	refs_lines=$(printf '%s' "$refs_json" | jq -r '
+		if (type != "object") or ((.closingIssuesReferences | type) != "array") then
+			error("malformed_closing_refs")
+		else
+			.closingIssuesReferences
+			| map(
+				(.number | if (type == "number" and . == floor and . >= 1) then tostring else error("bad_number") end) as $n
+				| ((.repository.owner.login? // "") + "/" + (.repository.name? // "")) as $r
+				| if ($r | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")) then "\($r)\t\($n)" else error("missing_repo") end
+			)
+			| unique | .[]
+		end
+	' 2>/dev/null) || return 1
+	[[ -n "$refs_lines" ]] || return 0
+	while IFS=$'\t' read -r ref_repo ref_num; do
+		[[ -n "$ref_repo" && "$ref_num" =~ ^[1-9][0-9]*$ ]] || return 1
+		stamp_path="${CLAIM_STAMP_DIR:-$HOME/.aidevops/.agent-workspace/interactive-claims}/${ref_repo//\//-}-${ref_num}.json"
+		[[ ! -f "$stamp_path" ]] || return 1
+		issue_meta=$(gh api "repos/${ref_repo}/issues/${ref_num}" 2>/dev/null) || return 1
+		printf '%s' "$issue_meta" | jq -e '
+			type == "object" and
+			.state == "open" and
+			(.labels | type == "array") and
+			(.labels | any((.name? // .) | strings | . == "status:claimed" or . == "no-takeover" or . == "no-auto-dispatch" or . == "hold-for-review" or . == "needs-maintainer-review") | not)
+		' >/dev/null 2>&1 || return 1
+	done <<<"$refs_lines"
 	return 0
 }
 
