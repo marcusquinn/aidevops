@@ -34,7 +34,7 @@ gh() {
 		POSTED="${POSTED}x"
 		;;
 	*"issue list"*"--author"*)
-		printf '[{"number":9,"title":"Host watch alert","body":"Workflow Host Watch is failing","labels":[]},{"number":10,"title":"x","body":"Host Watch","labels":[{"name":"source:ci-failure-miner"}]},{"number":11,"title":"Beta availability alert (beta-host-watch)","body":"<!-- beta-host-watch:sig=abc -->","labels":[]}]\n'
+		printf '[{"number":9,"title":"Host watch alert","body":"Workflow Host Watch is failing","labels":[]},{"number":10,"title":"x","body":"Host Watch","labels":[{"name":"source:ci-failure-miner"}]},{"number":11,"title":"Beta availability alert (beta-host-watch)","body":"<!-- beta-host-watch:sig=abc -->","labels":[]},{"number":12,"title":"Host watch incident","body":"unrelated","labels":[]}]\n'
 		;;
 	*"issue list"*"status:blocked"*)
 		printf '[{"number":5,"createdAt":"2026-01-01T00:00:00Z","body":"gh-failure-miner:abc https://github.com/o/r/actions/runs/100"}]\n'
@@ -78,6 +78,11 @@ n=$(open_alert_issue_tracks_workflow o/r "Totally Different" "$stem_cluster") ||
 rc=0
 open_alert_issue_tracks_workflow o/r "Totally Different" '{"examples":[{"affected_paths":[".github/workflows/other.yml"]}]}' >/dev/null || rc=$?
 [[ "$rc" -eq 1 ]] && ok "unrelated stem not matched" || bad "unrelated stem not matched"
+
+# GH#43914: short stem `ci` must not match inside `incident`
+rc=0
+open_alert_issue_tracks_workflow o/r "Build Validation" '{"examples":[{"affected_paths":[".github/workflows/ci.yml"]}]}' >/dev/null || rc=$?
+[[ "$rc" -eq 1 ]] && ok "short stem not matched inside longer word" || bad "short stem not matched inside longer word (rc=$rc)"
 
 cluster='{"newest_event_at":"2026-01-03T00:00:00Z","examples":[{"run_url":"https://github.com/o/r/actions/runs/200"},{"run_url":"https://github.com/o/r/actions/runs/100"}]}'
 COMMENTS_OUT='["2026-01-02T00:00:00Z","note"]'

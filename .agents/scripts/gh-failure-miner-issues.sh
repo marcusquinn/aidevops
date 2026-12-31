@@ -469,10 +469,13 @@ open_alert_issue_tracks_workflow() {
 	raw=$(gh issue list --repo "$repo_slug" --state open --author "app/github-actions" --json number,title,body,labels --limit 100 2>/dev/null) || return 2
 	match=$(printf '%s\n' "$raw" | jq -r --arg name "$check_name" --argjson stems "$stems" --arg src "$GFM_SOURCE_LABEL" '
 		def norm: ascii_downcase | gsub("[ _-]+"; "-");
+		# GH#43914: match whole identifiers, not substrings (stem `ci` must not hit `incident`).
+		def esc: gsub("(?<c>[^a-z0-9-])"; "\\" + .c);
+		def has_id($n): test("(^|[^a-z0-9])" + ($n | esc) + "($|[^a-z0-9])");
 		([$name] + $stems | map(norm) | map(select(length > 0))) as $needles
 		| [.[] | select(((.labels // []) | map(.name) | index($src)) | not)
 		 | ((.title // "") | norm) as $t | ((.body // "") | norm) as $b
-		 | select(any($needles[]; . as $n | ($t | contains($n)) or ($b | contains($n))))
+		 | select(any($needles[]; . as $n | ($t | has_id($n)) or ($b | has_id($n))))
 		 | .number] | min // empty') || return 2
 	[[ -n "$match" ]] || return 1
 	printf '%s\n' "$match"
