@@ -374,22 +374,26 @@ remove_duplicate_opencode_skill_symlink() {
 		return 0
 	fi
 
-	local opencode_target="$home_dir/.config/opencode/skills/$name/SKILL.md"
+	local opencode_dir="$home_dir/.config/opencode/skills/$name"
+	local opencode_target="$opencode_dir/SKILL.md"
 	local existing_target=""
 
-	if [[ ! -L "$opencode_target" ]]; then
-		return 0
+	if [[ -L "$opencode_target" ]]; then
+		existing_target=$(readlink "$opencode_target" 2>/dev/null || true)
+		if [[ "$existing_target" == "$full_path" ]]; then
+			# OpenCode loads Claude-compatible global skills as well as its own skill
+			# directory. Keeping the aidevops-managed copy only in ~/.claude/skills avoids
+			# duplicate-name warnings while preserving one shared authoritative location.
+			rm -f "$opencode_target" 2>/dev/null || true
+		fi
 	fi
 
-	existing_target=$(readlink "$opencode_target" 2>/dev/null || true)
-	if [[ "$existing_target" != "$full_path" ]]; then
-		return 0
+	# Remove empty skill folders left after deduplication (either just emptied
+	# above or left behind by an earlier update). rmdir refuses non-empty
+	# directories, preserving any custom files placed there by the user.
+	if [[ -d "$opencode_dir" && ! -L "$opencode_dir" ]]; then
+		rmdir "$opencode_dir" 2>/dev/null || true
 	fi
-
-	# OpenCode loads Claude-compatible global skills as well as its own skill
-	# directory. Keeping the aidevops-managed copy only in ~/.claude/skills avoids
-	# duplicate-name warnings while preserving one shared authoritative location.
-	rm -f "$opencode_target" 2>/dev/null || true
 	return 0
 }
 

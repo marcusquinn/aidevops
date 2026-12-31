@@ -95,6 +95,30 @@ with tempfile.TemporaryDirectory(prefix="command-registration-", dir=os.environ.
     assert all((p.read_bytes(), p.stat().st_mtime_ns) == state for p, state in before.items())
     assert not (home / ".aidevops/repos.json").exists()
     print("PASS: interrupted activation detects missing registrations; active-source repair, opt-outs, overrides and idempotence")
+
+    # Orphaned marker-owned aidevops-* skills must fail verify, archive on reconcile, and converge.
+    orphan_skill = home / ".agents/skills/aidevops-no-such-command/SKILL.md"
+    orphan_skill.parent.mkdir(parents=True)
+    orphan_skill.write_text("---\nname: aidevops-no-such-command\n---\n\n<!-- aidevops:codex:start -->\nStale\n<!-- aidevops:codex:end -->\n")
+    personal_orphan = home / ".agents/skills/aidevops-user-only/SKILL.md"
+    personal_orphan.parent.mkdir(parents=True)
+    personal_orphan.write_text("user-authored skill\n")
+    agy_orphan = plugin_custom.parent / "skills/aidevops-no-such-command/SKILL.md"
+    agy_orphan.parent.mkdir(parents=True)
+    agy_orphan.write_text("stale antigravity skill\n")
+    verify_orphan = run("verify", 1)
+    assert "aidevops-no-such-command" in verify_orphan, verify_orphan
+    run("reconcile")
+    run("verify")
+    assert not orphan_skill.parent.exists()
+    assert personal_orphan.read_text() == "user-authored skill\n"
+    assert not agy_orphan.parent.exists()
+    assert plugin_custom.read_text() == "personal hook\n"
+    archived_orphans = list((home / ".aidevops/.agent-workspace/backups/retired-skills").glob("aidevops-no-such-command.*"))
+    assert len(archived_orphans) == 1, archived_orphans
+    assert "incomplete" not in run("reconcile")
+    assert len(list((home / ".aidevops/.agent-workspace/backups/retired-skills").glob("aidevops-no-such-command.*"))) == 1
+    print("PASS: orphaned generated aidevops-* workflow skills fail verify, archive on reconcile, and preserve personal skills")
     # Also exercise the full current command catalog, including hardcoded aliases.
     for directory in ("commands", "scripts/commands"):
         for source in (repo / ".agents" / directory).glob("*.md"):

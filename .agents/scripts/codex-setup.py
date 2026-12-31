@@ -7,11 +7,21 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import shlex
+import sys
 import tempfile
 
-START = "<!-- aidevops:codex:start -->"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from lib.codex_skill_orphans import (  # noqa: E402
+    SKILL_NAME_RE,
+    START,
+    active_skill_names as _active_skill_names,
+    archive_orphaned_skills as _archive_orphaned_skills,
+    is_personal_skill,
+    orphaned_skills as _orphaned_skills,
+)
+
 END = "<!-- aidevops:codex:end -->"
 
 
@@ -82,14 +92,24 @@ def skill_text(name, source, agents):
             f"{END}\n")
 
 
+def orphaned_skills(home, agents):
+    """Return generated aidevops-* skill directories with no matching source command."""
+    return _orphaned_skills(home, _active_skill_names(command_sources(agents)))
+
+
+def archive_orphaned_skills(home, agents, archive_dir=None):
+    """Archive generated aidevops-* pointer skills whose source command was removed."""
+    return _archive_orphaned_skills(home, _active_skill_names(command_sources(agents)), archive_dir)
+
+
 def skills(home, agents):
     """Generate bounded pointer skills from the same command sources as OpenCode."""
     for name, source in command_sources(agents).items():
-        if not source.is_file() or not re.fullmatch(r"[a-z0-9-]+", name):
+        if not source.is_file() or not SKILL_NAME_RE.fullmatch(name):
             continue
         directory = home / name
         target = directory / "SKILL.md"
-        if target.exists() and START not in target.read_text():
+        if is_personal_skill(target):
             print(f"Codex: preserved personal skill {name}")
             continue
         write_changed(target, skill_text(name, source, agents))
@@ -97,6 +117,7 @@ def skills(home, agents):
         metadata = directory / "agents/openai.yaml"
         if not metadata.exists():
             write_changed(metadata, "policy:\n  allow_implicit_invocation: false\n")
+    archive_orphaned_skills(home, agents)
     print(f"Codex: reconciled workflow skills in {home}")
 
 
@@ -120,15 +141,18 @@ def hooks(home, agents):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("guidance", "skills", "hooks", "all"))
+    parser.add_argument("mode", choices=("guidance", "skills", "hooks", "all", "prune-orphans"))
     parser.add_argument("--agents", type=Path, default=Path.home() / ".aidevops/agents")
     parser.add_argument("--codex-home", type=Path,
                         default=Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex"))
     parser.add_argument("--skills-home", type=Path, default=Path.home() / ".agents/skills")
     args = parser.parse_args()
+    commands_enabled = os.environ.get("AIDEVOPS_FEATURE_COMMANDS_CODEX", "yes") == "yes"
+    if args.mode == "prune-orphans" and commands_enabled:
+        archive_orphaned_skills(args.skills_home, args.agents)
     if args.mode in ("guidance", "all"):
         guidance(args.codex_home, args.agents)
-    if args.mode in ("skills", "all") and os.environ.get("AIDEVOPS_FEATURE_COMMANDS_CODEX", "yes") == "yes":
+    if args.mode in ("skills", "all") and commands_enabled:
         skills(args.skills_home, args.agents)
     if args.mode in ("hooks", "all"):
         hooks(args.codex_home, args.agents)

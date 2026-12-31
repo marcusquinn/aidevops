@@ -273,7 +273,10 @@ def main() -> int:
         return show_status(args.plugin_dir)
     if args.mode == "skills":
         # Command-only recovery never touches hooks, rules, MCPs or config.json.
-        _sync_skills(args.plugin_dir, args.agents, set())
+        expected: set[Path] = set()
+        _sync_skills(args.plugin_dir, args.agents, expected)
+        if os.environ.get("AIDEVOPS_FEATURE_COMMANDS_ANTIGRAVITY", "yes") != "no":
+            prune_stale_files(args.plugin_dir, expected, subdirs=("skills",))
         return 0
     install_plugin(args.plugin_dir, args.agents, version=args.version)
     # Plugin-only, staged and alternate-config installs must not touch real CLI settings.

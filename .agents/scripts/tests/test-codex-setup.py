@@ -69,6 +69,45 @@ class CodexSetupTests(unittest.TestCase):
             setup.skills(skills, agents)
             self.assertEqual(first, target.read_bytes())
 
+    def test_orphaned_generated_skills_archived_and_personal_preserved(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            agents = root / "agents"
+            commands = agents / "scripts/commands"
+            commands.mkdir(parents=True)
+            (commands / "full-loop.md").write_text("Active command")
+            (agents / "build-plus.md").write_text("Build")
+            skills = root / "skills"
+            archive_dir = root / "retired-skills"
+            # Marker-owned orphan whose source command was removed
+            orphan = skills / "aidevops-no-such-command"
+            orphan.mkdir(parents=True)
+            (orphan / "SKILL.md").write_text(f"---\nname: aidevops-no-such-command\n---\n\n{setup.START}\nOld\n{setup.END}\n")
+            (orphan / "notes.txt").write_text("keep in archive\n")
+            # Unmarked personal aidevops-* skill must survive untouched
+            personal = skills / "aidevops-personal-custom"
+            personal.mkdir(parents=True)
+            (personal / "SKILL.md").write_text("Personal unmarked skill\n")
+            # Symlinked orphan dir must never be traversed or moved
+            symlink_target = root / "external-skill"
+            symlink_target.mkdir()
+            (symlink_target / "SKILL.md").write_text(f"{setup.START}\nExternal\n{setup.END}\n")
+            (skills / "aidevops-symlink-orphan").symlink_to(symlink_target, target_is_directory=True)
+
+            with patch.dict(os.environ, {"AIDEVOPS_RETIRED_SKILLS_ARCHIVE_DIR": str(archive_dir)}):
+                self.assertEqual([p.name for p in setup.orphaned_skills(skills, agents)], ["aidevops-no-such-command"])
+                setup.skills(skills, agents)
+                self.assertFalse(orphan.exists())
+                archived = list(archive_dir.glob("aidevops-no-such-command.*"))
+                self.assertEqual(len(archived), 1)
+                self.assertEqual((archived[0] / "notes.txt").read_text(), "keep in archive\n")
+                self.assertEqual((personal / "SKILL.md").read_text(), "Personal unmarked skill\n")
+                self.assertTrue((skills / "aidevops-symlink-orphan").is_symlink())
+                # Re-running is an idempotent no-op
+                self.assertEqual(setup.orphaned_skills(skills, agents), [])
+                setup.skills(skills, agents)
+                self.assertEqual(len(list(archive_dir.iterdir())), 1)
+
     def test_hooks_merge_idempotent(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

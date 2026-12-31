@@ -111,12 +111,42 @@ test_imported_skills_use_shared_claude_path_for_opencode() {
 		print_result "duplicate OpenCode imported skill symlink is removed" 1 "unexpected $opencode_skill"
 		return 0
 	fi
+	if [[ -d "$HOME/.config/opencode/skills/video-use" ]]; then
+		print_result "empty OpenCode imported skill directory is removed" 1 "unexpected empty dir $HOME/.config/opencode/skills/video-use"
+		return 0
+	fi
 	if [[ ! -f "$custom_opencode_skill" ]]; then
 		print_result "non-aidevops OpenCode skills are preserved" 1 "missing $custom_opencode_skill"
 		return 0
 	fi
 
 	print_result "OpenCode sees one authoritative copy per imported skill" 0
+	return 0
+}
+
+test_preexisting_empty_and_nonempty_opencode_skill_dirs() {
+	local empty_dir="$HOME/.config/opencode/skills/video-use"
+	local custom_file="$HOME/.config/opencode/skills/video-use/notes.md"
+
+	# Pre-existing empty folder from an earlier update (no symlink left) is cleaned up.
+	mkdir -p "$empty_dir"
+	create_skill_symlinks >/dev/null
+	if [[ -d "$empty_dir" ]]; then
+		print_result "pre-existing empty imported skill directory is removed" 1 "still exists: $empty_dir"
+		return 0
+	fi
+
+	# Folder containing user-authored files is preserved untouched.
+	mkdir -p "$empty_dir"
+	printf 'custom user note\n' >"$custom_file"
+	create_skill_symlinks >/dev/null
+	if [[ ! -f "$custom_file" ]]; then
+		print_result "non-empty imported skill directory is preserved" 1 "missing $custom_file"
+		return 0
+	fi
+	rm -rf "$empty_dir"
+
+	print_result "pre-existing empty folders removed and non-empty folders preserved" 0
 	return 0
 }
 
@@ -160,6 +190,7 @@ main() {
 	source "$REPO_ROOT/.agents/scripts/setup/modules/plugins.sh"
 
 	test_imported_skills_use_shared_claude_path_for_opencode
+	test_preexisting_empty_and_nonempty_opencode_skill_dirs
 	test_create_skill_symlinks_handles_unset_home
 	test_duplicate_opencode_cleanup_handles_empty_arguments
 

@@ -69,9 +69,14 @@ def collect_command_sources(agents: Path) -> dict[str, Path]:
     return sources
 
 
-def prune_stale_files(plugin_dir: Path, expected: set[Path]) -> None:
+def prune_stale_files(
+    plugin_dir: Path,
+    expected: set[Path],
+    *,
+    subdirs: tuple[str, ...] = ("rules", "agents", "skills"),
+) -> None:
     """Remove stale generated files inside our managed plugin directory."""
-    for subdir_name in ("rules", "agents", "skills"):
+    for subdir_name in subdirs:
         subdir = plugin_dir / subdir_name
         if not subdir.is_dir():
             continue
