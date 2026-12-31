@@ -53,6 +53,81 @@ print_result() {
 	return 0
 }
 
+_write_mock_gh() {
+	cat >"${TEST_ROOT}/bin/gh" <<'GHEOF'
+#!/usr/bin/env bash
+printf '%s\n' "gh $*" >>"${GH_LOG:-/dev/null}"
+_all_args=("$@")
+_jq_filter=""
+_issue_path=""
+for _i in "${!_all_args[@]}"; do
+	if [[ "${_all_args[$_i]}" == "--jq" ]]; then
+		_jq_filter="${_all_args[$((_i + 1))]:-}"
+	elif [[ "${_all_args[$_i]}" == repos/*/*/issues/* ]]; then
+		_issue_path="${_all_args[$_i]}"
+	fi
+done
+
+_emit_json() {
+	local payload="$1"
+	if [[ -n "$_jq_filter" ]]; then
+		printf '%s' "$payload" | jq -r "$_jq_filter"
+	else
+		printf '%s\n' "$payload"
+	fi
+}
+
+# HEAD call for permission check (-i flag)
+if [[ "$*" == *"-i"* && "$*" == *"permission"* ]]; then
+	printf 'HTTP/2 200\n\n'
+	cat "${TEST_ROOT}/perm.json"
+	exit 0
+fi
+
+# Permission API
+if [[ "$*" == *"collaborators"* && "$*" == *"permission"* ]]; then
+	_emit_json "$(cat "${TEST_ROOT}/perm.json")"
+	exit $?
+fi
+
+# labels+isDraft fetch for interactive gate
+if [[ "$*" == *"--json"*"labels,isDraft"* || "$*" == *"labels,isDraft"* ]]; then
+	cat "${TEST_ROOT:-/tmp}/pr-info.json" 2>/dev/null \
+		|| printf '{"labels":[],"isDraft":false}'
+	exit 0
+fi
+
+# closingIssuesReferences fetch for verified takeover linked-issue check (GH#43916)
+if [[ "$*" == *"--json"*"closingIssuesReferences"* ]]; then
+	[[ "${MOCK_CLOSING_REFS_FAIL:-0}" != "1" ]] || exit 1
+	_emit_json "$(cat "${TEST_ROOT}/closing-refs.json" 2>/dev/null || printf '{"closingIssuesReferences":[]}')"
+	exit $?
+fi
+
+# PR comments API for verified takeover handover comment check (GH#43916)
+if [[ "$*" == *"api"* && "$*" == *"/comments"* ]]; then
+	[[ "${MOCK_COMMENTS_FAIL:-0}" != "1" ]] || exit 1
+	cat "${TEST_ROOT}/pr-comments.json" 2>/dev/null || printf '[[]]'
+	exit 0
+fi
+
+# Linked issue metadata API for verified takeover reclaim check (GH#43916)
+if [[ "$*" == *"api"* && "$*" == *"/issues/"* ]]; then
+	[[ "${MOCK_ISSUE_FAIL:-0}" != "1" ]] || exit 1
+	_issue_file="${TEST_ROOT}/linked-issue.json"
+	if [[ -n "$_issue_path" && -f "${TEST_ROOT}/linked-issue-${_issue_path//\//-}.json" ]]; then
+		_issue_file="${TEST_ROOT}/linked-issue-${_issue_path//\//-}.json"
+	fi
+	_emit_json "$(cat "$_issue_file" 2>/dev/null || printf '{"state":"open","labels":[]}')"
+	exit $?
+fi
+
+exit 0
+GHEOF
+	chmod +x "${TEST_ROOT}/bin/gh"
+	return 0
+}
+
 setup_test_env() {
 	TEST_ROOT=$(mktemp -d)
 	mkdir -p "${TEST_ROOT}/bin"
@@ -67,45 +142,7 @@ setup_test_env() {
 	printf '{"permission": "admin"}' >"${TEST_ROOT}/perm.json"
 
 	# Mock gh: logs every call and returns canned data from TEST_ROOT fixtures.
-	cat >"${TEST_ROOT}/bin/gh" <<'GHEOF'
-#!/usr/bin/env bash
-printf '%s\n' "gh $*" >>"${GH_LOG:-/dev/null}"
-_all_args=("$@")
-
-# HEAD call for permission check (-i flag)
-if [[ "$*" == *"-i"* && "$*" == *"permission"* ]]; then
-	printf 'HTTP/2 200\n\n'
-	cat "${TEST_ROOT}/perm.json"
-	exit 0
-fi
-
-# Permission API
-if [[ "$*" == *"collaborators"* && "$*" == *"permission"* ]]; then
-	_jq_filter=""
-	for _i in "${!_all_args[@]}"; do
-		if [[ "${_all_args[$_i]}" == "--jq" ]]; then
-			_jq_filter="${_all_args[$((_i + 1))]:-}"
-			break
-		fi
-	done
-	if [[ -n "$_jq_filter" ]]; then
-		jq -r "$_jq_filter" <"${TEST_ROOT}/perm.json"
-	else
-		cat "${TEST_ROOT}/perm.json"
-	fi
-	exit 0
-fi
-
-# labels+isDraft fetch for interactive gate
-if [[ "$*" == *"--json"*"labels,isDraft"* || "$*" == *"labels,isDraft"* ]]; then
-	cat "${TEST_ROOT:-/tmp}/pr-info.json" 2>/dev/null \
-		|| printf '{"labels":[],"isDraft":false}'
-	exit 0
-fi
-
-exit 0
-GHEOF
-	chmod +x "${TEST_ROOT}/bin/gh"
+	_write_mock_gh
 
 	# Default PR info: not draft, no special labels
 	printf '{"labels":[],"isDraft":false}' >"${TEST_ROOT}/pr-info.json"
@@ -521,6 +558,161 @@ test_case12_stale_interactive_without_claim_passes() {
 }
 
 # =============================================================================
+# Cases 15-22 (GH#43916): verified origin:worker-takeover handover throughput
+# =============================================================================
+setup_verified_takeover_fixtures() {
+	printf '{"permission": "write"}' >"${TEST_ROOT}/perm.json"
+	printf '[[{"user":{"login":"pulse-runner"},"body":"<!-- pulse-interactive-handover -->\\n## Worker takeover"}]]' >"${TEST_ROOT}/pr-comments.json"
+	printf '{"closingIssuesReferences":[{"number":43910,"repository":{"owner":{"login":"owner"},"name":"repo"}}]}' >"${TEST_ROOT}/closing-refs.json"
+	printf '{"state":"open","labels":[{"name":"status:in-review"},{"name":"auto-dispatch"},{"name":"origin:interactive"}]}' >"${TEST_ROOT}/linked-issue.json"
+	export CLAIM_STAMP_DIR="${TEST_ROOT}/claims"
+	mkdir -p "$CLAIM_STAMP_DIR"
+	unset AIDEVOPS_INTERACTIVE_PR_HANDOVER_MODE AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE MOCK_COMMENTS_FAIL MOCK_ISSUE_FAIL MOCK_CLOSING_REFS_FAIL
+	return 0
+}
+
+test_case15_verified_worker_takeover_passes_after_continuation() {
+	setup_test_env
+	define_helpers_under_test || { teardown_test_env; return 0; }
+	setup_verified_takeover_fixtures
+	# Even when _interactive_pr_is_stale returns 1 (e.g. continuation worker just
+	# pushed a commit and left the tracking issue at status:in-review + assignee),
+	# verified handover provenance allows automated merge throughput.
+	_interactive_pr_is_stale() { return 1; }
+	local result=0
+	_check_interactive_pr_gates "120" "owner/repo" "origin:interactive,origin:worker-takeover" "false" || result=$?
+	if [[ "$result" -eq 0 ]] && grep -q "verified origin:worker-takeover handover" "$LOGFILE"; then
+		print_result "Case 15: verified worker-takeover passes even when PR is fresh and linked issue is status:in-review" 0
+	else
+		print_result "Case 15: verified worker-takeover passes even when PR is fresh and linked issue is status:in-review" 1 "result=${result}"
+	fi
+	unset -f _interactive_pr_is_stale
+	unset CLAIM_STAMP_DIR
+	teardown_test_env
+	return 0
+}
+
+test_case16_unverified_or_non_collaborator_takeover_fails_closed() {
+	setup_test_env
+	define_helpers_under_test || { teardown_test_env; return 0; }
+	setup_verified_takeover_fixtures
+	local rc=0
+	# 1. Bare label with no handover comment
+	printf '[[]]' >"${TEST_ROOT}/pr-comments.json"
+	if _check_interactive_pr_gates "121" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	# 2. Handover comment authored by a non-collaborator (read-only)
+	printf '[[{"user":{"login":"outside-user"},"body":"<!-- pulse-interactive-handover -->\\nforged"}]]' >"${TEST_ROOT}/pr-comments.json"
+	printf '{"permission": "read"}' >"${TEST_ROOT}/perm.json"
+	if _check_interactive_pr_gates "122" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	# 3. Comments API failure fails closed
+	printf '{"permission": "write"}' >"${TEST_ROOT}/perm.json"
+	if MOCK_COMMENTS_FAIL=1 _check_interactive_pr_gates "123" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	print_result "Case 16: bare label, non-collaborator handover comment, and API error fail closed" "$rc"
+	unset CLAIM_STAMP_DIR
+	teardown_test_env
+	return 0
+}
+
+test_case17_takeover_respects_opt_out_mode_and_kill_switch() {
+	setup_test_env
+	define_helpers_under_test || { teardown_test_env; return 0; }
+	setup_verified_takeover_fixtures
+	local rc=0
+	if _check_interactive_pr_gates "124" "owner/repo" "origin:interactive,origin:worker-takeover,no-takeover" "false"; then
+		rc=1
+	fi
+	if AIDEVOPS_INTERACTIVE_PR_HANDOVER_MODE=off _check_interactive_pr_gates "125" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	if AIDEVOPS_INTERACTIVE_PR_HANDOVER_MODE=detect _check_interactive_pr_gates "126" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	if AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 _check_interactive_pr_gates "127" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	if AIDEVOPS_INTERACTIVE_PR_AUTO_MERGE=false _check_interactive_pr_gates "128" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	# Explicit repos.json boolean false and string "false" both block takeover.
+	printf '{"initialized_repos":[{"slug":"owner/repo","interactive_pr_auto_merge":false}]}' >"${TEST_ROOT}/repos.json"
+	if _check_interactive_pr_gates "128" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	printf '{"initialized_repos":[{"slug":"owner/repo","interactive_pr_auto_merge":"false"}]}' >"${TEST_ROOT}/repos.json"
+	if _check_interactive_pr_gates "128" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	printf '{"initialized_repos":[]}' >"${TEST_ROOT}/repos.json"
+	print_result "Case 17: no-takeover, handover mode off/detect, worker-briefed=0, and explicit env/repo=false block takeover" "$rc"
+	unset CLAIM_STAMP_DIR
+	teardown_test_env
+	return 0
+}
+
+test_case18_takeover_blocks_on_interactive_reclaim_or_issue_hold() {
+	setup_test_env
+	define_helpers_under_test || { teardown_test_env; return 0; }
+	setup_verified_takeover_fixtures
+	local rc=0
+	# 1. Linked issue reclaimed via status:claimed
+	printf '{"state":"open","labels":[{"name":"status:claimed"}]}' >"${TEST_ROOT}/linked-issue.json"
+	if _check_interactive_pr_gates "129" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	# 2. Linked issue has hold-for-review
+	printf '{"state":"open","labels":[{"name":"status:in-review"},{"name":"hold-for-review"}]}' >"${TEST_ROOT}/linked-issue.json"
+	if _check_interactive_pr_gates "130" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	# 3. Local interactive claim stamp exists for linked issue
+	printf '{"state":"open","labels":[{"name":"status:in-review"}]}' >"${TEST_ROOT}/linked-issue.json"
+	printf '{"issue":43910}\n' >"${CLAIM_STAMP_DIR}/owner-repo-43910.json"
+	if _check_interactive_pr_gates "131" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	rm -f "${CLAIM_STAMP_DIR}/owner-repo-43910.json"
+	# 4. Lockdown issue (status:in-review + no-auto-dispatch, without local stamp) blocks takeover
+	printf '{"state":"open","labels":[{"name":"status:in-review"},{"name":"no-auto-dispatch"}]}' >"${TEST_ROOT}/linked-issue.json"
+	if _check_interactive_pr_gates "132" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	# 5. Sidebar-linked claimed issue still blocks even when _extract_linked_issue returns empty
+	_extract_linked_issue() { return 0; }
+	printf '{"state":"open","labels":[{"name":"status:claimed"}]}' >"${TEST_ROOT}/linked-issue.json"
+	if _check_interactive_pr_gates "133" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	unset -f _extract_linked_issue
+	# 6. Cross-repo claimed closing issue blocks even when local issue number is clean
+	printf '{"closingIssuesReferences":[{"number":461,"repository":{"owner":{"login":"other"},"name":"repo-b"}}]}' >"${TEST_ROOT}/closing-refs.json"
+	printf '{"state":"open","labels":[{"name":"status:in-review"}]}' >"${TEST_ROOT}/linked-issue.json"
+	printf '{"state":"open","labels":[{"name":"status:claimed"}]}' >"${TEST_ROOT}/linked-issue-repos-other-repo-b-issues-461.json"
+	if _check_interactive_pr_gates "134" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	# 7. Closing reference without repository identity fails closed
+	printf '{"closingIssuesReferences":[{"number":461,"repository":null}]}' >"${TEST_ROOT}/closing-refs.json"
+	if _check_interactive_pr_gates "135" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	# 8. Linked issue lookup failure fails closed
+	printf '{"closingIssuesReferences":[{"number":43910,"repository":{"owner":{"login":"owner"},"name":"repo"}}]}' >"${TEST_ROOT}/closing-refs.json"
+	if MOCK_ISSUE_FAIL=1 _check_interactive_pr_gates "136" "owner/repo" "origin:interactive,origin:worker-takeover" "false"; then
+		rc=1
+	fi
+	print_result "Case 18: interactive reclaim (status:claimed/lockdown/stamp/sidebar/cross-repo), missing repo, and lookup failure block takeover" "$rc"
+	unset CLAIM_STAMP_DIR
+	teardown_test_env
+	return 0
+}
+
+# =============================================================================
 # Run all cases
 # =============================================================================
 main() {
@@ -544,6 +736,10 @@ main() {
 	test_case13_stale_draft_hands_over
 	test_case14_opted_out_or_fresh_draft_not_handed_over
 	test_orphan_draft_recheck_and_refusal_memo
+	test_case15_verified_worker_takeover_passes_after_continuation
+	test_case16_unverified_or_non_collaborator_takeover_fails_closed
+	test_case17_takeover_respects_opt_out_mode_and_kill_switch
+	test_case18_takeover_blocks_on_interactive_reclaim_or_issue_hold
 
 	echo ""
 	printf 'Results: %d/%d passed\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN"

@@ -272,6 +272,10 @@ gh() {
 		printf '%s\n' "$FIXTURE_PR_JSON"
 		return 0
 	fi
+	if [[ "$command" == "api" && "$*" == *"/issues/"*"/comments"* ]]; then
+		printf '%s\n' "${FIXTURE_PR_COMMENTS_JSON:-[[]]}"
+		return 0
+	fi
 	if [[ "$command" == "issue" && "$subcommand" == "view" ]]; then
 		[[ "$FIXTURE_ISSUE_LOOKUP_FAIL" -eq 0 ]] || return 1
 		printf '%s\n' "$*" >>"$ISSUE_VIEW_CALLS"
@@ -285,6 +289,10 @@ gh() {
 	if [[ "$command" == "api" && "$subcommand" =~ ^repos/[^/]+/[^/]+/issues/[0-9]+$ ]]; then
 		printf '%s\n' "$subcommand" >>"$ISSUE_API_CALLS"
 		[[ "$FIXTURE_ISSUE_API_FAIL" -eq 0 ]] || return 1
+		if [[ "$subcommand" == repos/owner/repo-b/issues/* && -n "${FIXTURE_CROSS_ISSUE_JSON:-}" ]]; then
+			printf '%s\n' "$FIXTURE_CROSS_ISSUE_JSON"
+			return 0
+		fi
 		printf '%s\n' "$FIXTURE_ISSUE_JSON"
 		return 0
 	fi
@@ -619,6 +627,36 @@ test_interactive_merge_preference() (
 	AIDEVOPS_INTERACTIVE_PR_AUTO_MERGE=false
 	set_pr_fixture maintainer '[]' false '[]' ''
 	expect_guard_result "worker-origin merge remains unchanged" 0
+	# GH#43916: under default interactive preference (env unset), verified
+	# origin:worker-takeover permits headless merge; unverified bare labels,
+	# lockdown, cross-repo reclaim, and explicit repos.json false fail closed.
+	unset AIDEVOPS_INTERACTIVE_PR_AUTO_MERGE
+	local FIXTURE_PR_COMMENTS_JSON='[[]]'
+	local FIXTURE_CROSS_ISSUE_JSON=""
+	set_pr_fixture maintainer '[{"name":"origin:interactive"},{"name":"origin:worker-takeover"}]' false '[]' ''
+	expect_guard_result "unverified bare worker-takeover label fails closed" 1
+	FIXTURE_PR_COMMENTS_JSON='[[{"user":{"login":"pulse-runner"},"body":"<!-- pulse-interactive-handover -->\n## Worker takeover"}]]'
+	expect_guard_result "verified worker-takeover handover permits headless merge" 0
+	set_pr_fixture maintainer '[{"name":"origin:interactive"},{"name":"origin:worker-takeover"},{"name":"no-takeover"}]' false '[]' ''
+	expect_guard_result "no-takeover blocks verified worker-takeover handover" 1
+	# Lockdown (status:in-review + no-auto-dispatch, no local stamp) blocks takeover
+	set_pr_fixture maintainer '[{"name":"origin:interactive"},{"name":"origin:worker-takeover"}]' false '[{"number":42}]' 'Resolves #42'
+	FIXTURE_ISSUE_JSON='{"state":"open","labels":[{"name":"status:in-review"},{"name":"no-auto-dispatch"}]}'
+	expect_guard_result "lockdown issue without local stamp blocks verified worker-takeover" 1
+	# Ordinary continuation issue (status:in-review without no-auto-dispatch) remains allowed
+	FIXTURE_ISSUE_JSON='{"state":"open","labels":[{"name":"status:in-review"},{"name":"auto-dispatch"}]}'
+	expect_guard_result "ordinary continuation status:in-review issue permits verified worker-takeover" 0
+	# Cross-repo claimed issue blocks even when local issue is clean
+	local xref_takeover='[{"number":461,"repository":{"owner":{"login":"owner"},"name":"repo-b"}}]'
+	set_pr_fixture maintainer '[{"name":"origin:interactive"},{"name":"origin:worker-takeover"}]' false "$xref_takeover" 'Resolves owner/repo-b#461'
+	FIXTURE_CROSS_ISSUE_JSON='{"state":"open","labels":[{"name":"status:claimed"}]}'
+	expect_guard_result "cross-repo claimed issue blocks verified worker-takeover" 1
+	# Explicit repos.json boolean false blocks verified takeover
+	set_pr_fixture maintainer '[{"name":"origin:interactive"},{"name":"origin:worker-takeover"}]' false '[]' ''
+	printf '{"initialized_repos":[{"slug":"owner/repo","interactive_pr_auto_merge":false}]}' >"${TEST_ROOT}/repo-false.json"
+	REPOS_JSON="${TEST_ROOT}/repo-false.json"
+	expect_guard_result "explicit repos.json boolean false blocks verified worker-takeover" 1
+	REPOS_JSON="${TEST_ROOT}/absent-repos.json"
 	[[ "$TESTS_FAILED" -eq 0 ]] || return 1
 	return 0
 )

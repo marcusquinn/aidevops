@@ -271,7 +271,7 @@ _interactive_pr_repo_auto_merge_setting() {
 		return 0
 	fi
 	value=$(jq -r --arg slug "$repo_slug" '
-		first(.initialized_repos[]? | select(.slug == $slug) | .interactive_pr_auto_merge // empty) // empty
+		first(.initialized_repos[]? | select(.slug == $slug) | .interactive_pr_auto_merge | select(. != null and . != "") | tostring) // empty
 	' "$repos_json" 2>/dev/null) || value=""
 	printf '%s\n' "$value"
 	return 0
@@ -292,6 +292,145 @@ _interactive_pr_global_auto_merge_setting() {
 }
 
 #######################################
+# GH#42648/GH#43332: honor AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 (env or safe
+# credentials.sh read) for origin:worker-takeover PRs across every caller.
+# Args: $1=pr_number, $2=repo_slug
+# Returns: 0=disabled, 1=enabled
+#######################################
+_interactive_pr_worker_takeover_disabled() {
+	local pr_number="$1" repo_slug="$2"
+	local flag_value="${AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE:-}"
+	if declare -F _worker_briefed_auto_merge_disabled >/dev/null 2>&1; then
+		_worker_briefed_auto_merge_disabled "$pr_number" "$repo_slug"
+		return $?
+	fi
+	if [[ -z "$flag_value" ]]; then
+		local resolver_dir="${_PULSE_MERGE_DIR:-${SCRIPT_DIR:-${BASH_SOURCE[0]%/*}}}"
+		if ! declare -F _aidevops_credential_file_value >/dev/null 2>&1 &&
+			[[ -r "${resolver_dir}/secret-resolver.sh" ]]; then
+			# shellcheck source=./secret-resolver.sh
+			source "${resolver_dir}/secret-resolver.sh"
+		fi
+		if declare -F _aidevops_credential_file_value >/dev/null 2>&1; then
+			flag_value=$(_aidevops_credential_file_value "AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE" 2>/dev/null) || flag_value=""
+		fi
+	fi
+	if [[ "${flag_value:-1}" == "0" ]]; then
+		echo "[pulse-wrapper] Merge pass: skipping PR #${pr_number} in ${repo_slug} — AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 disables origin:worker-takeover auto-merge (GH#42648)" >>"$LOGFILE"
+		return 0
+	fi
+	return 1
+}
+
+#######################################
+# #aidevops:trust-boundary GH#43916: prove an origin:worker-takeover PR carries
+# a live <!-- pulse-interactive-handover --> comment authored by a write-authorized
+# collaborator. Labels alone never grant merge authority; API errors fail closed.
+# Args: $1=pr_number, $2=repo_slug
+# Returns: 0=verified handover comment present, 1=unverified or lookup failure
+#######################################
+_interactive_pr_takeover_handover_verified() {
+	local pr_number="$1" repo_slug="$2"
+	local comments_json="" authors="" author=""
+	local marker="<!-- pulse-interactive-handover -->"
+	[[ "$pr_number" =~ ^[1-9][0-9]*$ && -n "$repo_slug" ]] || return 1
+	comments_json=$(gh api --paginate --slurp "repos/${repo_slug}/issues/${pr_number}/comments?per_page=100" 2>/dev/null) || return 1
+	authors=$(printf '%s' "$comments_json" | jq -r --arg marker "$marker" '
+		[arrays | flatten[] | objects
+			| select(((.body // "") | strings | startswith($marker)))
+			| (.user.login // "") | strings | select(length > 0)] | unique | .[]
+	' 2>/dev/null) || return 1
+	[[ -n "$authors" ]] || return 1
+	while IFS= read -r author; do
+		[[ -n "$author" ]] || continue
+		if _is_collaborator_author "$author" "$repo_slug"; then
+			return 0
+		fi
+	done <<<"$authors"
+	return 1
+}
+
+#######################################
+# #aidevops:trust-boundary GH#43916: confirm every native closing issue linked
+# to a handed-over PR (body or sidebar, same-repo or cross-repo) has not been
+# reclaimed interactively (status:claimed, lockdown no-auto-dispatch, or local
+# claim stamp) and carries no blocking hold/opt-out label. A completed
+# continuation worker's status:in-review + runner assignee remains eligible.
+# Args: $1=pr_number, $2=repo_slug
+# Returns: 0=clear, 1=reclaimed, held, closed, malformed, or lookup failure
+#######################################
+_interactive_pr_takeover_linked_issue_clear() {
+	local pr_number="$1" repo_slug="$2"
+	local refs_json="" refs_lines="" ref_repo="" ref_num="" stamp_path="" issue_meta=""
+	refs_json=$(gh pr view "$pr_number" --repo "$repo_slug" --json closingIssuesReferences 2>/dev/null) || return 1
+	refs_lines=$(printf '%s' "$refs_json" | jq -r '
+		if (type != "object") or ((.closingIssuesReferences | type) != "array") then
+			error("malformed_closing_refs")
+		else
+			.closingIssuesReferences
+			| map(
+				(.number | if (type == "number" and . == floor and . >= 1) then tostring else error("bad_number") end) as $n
+				| ((.repository.owner.login? // "") + "/" + (.repository.name? // "")) as $r
+				| if ($r | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")) then "\($r)\t\($n)" else error("missing_repo") end
+			)
+			| unique | .[]
+		end
+	' 2>/dev/null) || return 1
+	[[ -n "$refs_lines" ]] || return 0
+	while IFS=$'\t' read -r ref_repo ref_num; do
+		[[ -n "$ref_repo" && "$ref_num" =~ ^[1-9][0-9]*$ ]] || return 1
+		stamp_path="${CLAIM_STAMP_DIR:-$HOME/.aidevops/.agent-workspace/interactive-claims}/${ref_repo//\//-}-${ref_num}.json"
+		[[ ! -f "$stamp_path" ]] || return 1
+		issue_meta=$(gh api "repos/${ref_repo}/issues/${ref_num}" 2>/dev/null) || return 1
+		printf '%s' "$issue_meta" | jq -e '
+			type == "object" and
+			.state == "open" and
+			(.labels | type == "array") and
+			(.labels | any((.name? // .) | strings | . == "status:claimed" or . == "no-takeover" or . == "no-auto-dispatch" or . == "hold-for-review" or . == "needs-maintainer-review") | not)
+		' >/dev/null 2>&1 || return 1
+	done <<<"$refs_lines"
+	return 0
+}
+
+#######################################
+# Check whether a comma-delimited label list contains an exact label name.
+# Args: $1=labels_str, $2=label_name
+# Returns: 0=present, 1=absent
+#######################################
+_interactive_pr_has_label() {
+	local labels_str="$1" needle="$2"
+	local wrapped=",${labels_str},"
+	[[ "$wrapped" == *",${needle},"* ]]
+}
+
+#######################################
+# #aidevops:trust-boundary GH#43916: allow a handed-over origin:interactive PR
+# (origin:worker-takeover) through the default GH#23238 manual-merge gate once
+# its continuation worker marks it ready, preserving every opt-out, kill switch,
+# live handover provenance, and interactive-reclaim boundary.
+# Args: $1=pr_number, $2=repo_slug, $3=labels_str
+# Returns: 0=verified takeover allowed, 1=blocked
+#######################################
+_interactive_pr_verified_takeover_allowed() {
+	local pr_number="$1" repo_slug="$2" labels_str="$3"
+	local blocked_label=""
+	_interactive_pr_has_label "$labels_str" "origin:worker-takeover" || return 1
+	for blocked_label in no-takeover hold-for-review needs-maintainer-review external-contributor needs-review-fixes; do
+		if _interactive_pr_has_label "$labels_str" "$blocked_label"; then
+			return 1
+		fi
+	done
+	[[ "${AIDEVOPS_INTERACTIVE_PR_HANDOVER_MODE:-enforce}" == "enforce" ]] || return 1
+	if _interactive_pr_worker_takeover_disabled "$pr_number" "$repo_slug"; then
+		return 1
+	fi
+	_interactive_pr_takeover_handover_verified "$pr_number" "$repo_slug" || return 1
+	_interactive_pr_takeover_linked_issue_clear "$pr_number" "$repo_slug" || return 1
+	echo "[pulse-wrapper] Merge pass: PR #${pr_number} in ${repo_slug} — verified origin:worker-takeover handover allows automated merge throughput (GH#43916)" >>"$LOGFILE"
+	return 0
+}
+
+#######################################
 # Check whether an origin:interactive PR is opted into merge throughput.
 # Args: $1=pr_number, $2=repo_slug, $3=labels_str
 # Returns: 0=allowed, 1=manual merge required
@@ -301,7 +440,7 @@ _interactive_pr_auto_merge_allowed() {
 	local repo_slug="$2"
 	local labels_str="$3"
 
-	if [[ ",${labels_str}," == *",allow-auto-merge,"* ]]; then
+	if _interactive_pr_has_label "$labels_str" "allow-auto-merge"; then
 		echo "[pulse-wrapper] Merge pass: PR #${pr_number} in ${repo_slug} — allow-auto-merge label opts origin:interactive PR into automated merge throughput (GH#23238)" >>"$LOGFILE"
 		return 0
 	fi
@@ -332,6 +471,15 @@ _interactive_pr_auto_merge_allowed() {
 	if _interactive_pr_bool_enabled "$global_value"; then
 		echo "[pulse-wrapper] Merge pass: PR #${pr_number} in ${repo_slug} — orchestration.interactive_pr_auto_merge=true opts origin:interactive PRs into automated merge throughput (GH#23238)" >>"$LOGFILE"
 		return 0
+	fi
+
+	if _interactive_pr_has_label "$labels_str" "origin:worker-takeover"; then
+		if declare -F _interactive_pr_verified_takeover_allowed >/dev/null 2>&1 \
+			&& _interactive_pr_verified_takeover_allowed "$pr_number" "$repo_slug" "$labels_str"; then
+			return 0
+		fi
+		echo "[pulse-wrapper] Merge pass: skipping PR #${pr_number} in ${repo_slug} — origin:worker-takeover handover could not be verified or is blocked by policy (GH#43916)" >>"$LOGFILE"
+		return 1
 	fi
 
 	if declare -F _interactive_pr_is_stale >/dev/null 2>&1 \
@@ -491,7 +639,7 @@ _check_interactive_pr_gates() {
 		echo "[pulse-wrapper] Merge pass: skipping PR #${pr_number} in ${repo_slug} — origin:interactive draft PR not eligible for auto-merge (t2411)" >>"$LOGFILE"
 		return 1
 	fi
-	if [[ ",${labels_str}," == *",hold-for-review,"* ]]; then
+	if _interactive_pr_has_label "$labels_str" "hold-for-review"; then
 		echo "[pulse-wrapper] Merge pass: skipping PR #${pr_number} in ${repo_slug} — origin:interactive PR has hold-for-review opt-out label (t2411)" >>"$LOGFILE"
 		return 1
 	fi

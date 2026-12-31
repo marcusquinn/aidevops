@@ -514,6 +514,20 @@ PROMPT_EOF
 	return 0
 }
 
+# Prompt guidance for restoring missing Runtime Testing metadata before marking
+# a continuation PR ready (GH#43916).
+_prrts_runtime_metadata_text() {
+	cat <<'RUNTIME_META_EOF'
+   If the PR body's `## Runtime Testing` section is missing a recognized
+   `- **Risk level:** <Low|Medium|High|Critical>` or `- **Verification:**
+   <level> — <evidence>` line (or carries an unresolved `runtime-metadata-gap`
+   merge-block comment), restore both lines via `gh_pr_edit_safe` from your
+   verified risk level and observed verification without downgrading
+   High/Critical risk or inventing `runtime-verified` evidence (GH#43916).
+RUNTIME_META_EOF
+	return 0
+}
+
 _prrts_write_prompt_file() {
 	local repo_slug="$1"
 	local worktree_path="$2"
@@ -529,11 +543,12 @@ _prrts_write_prompt_file() {
 	local repo_slug_ref="\$WORKER_REPO_SLUG"
 	local linked_issue_ref="\$AIDEVOPS_PR_REPAIR_LINKED_ISSUE"
 	local issue_assignee_ref="\$AIDEVOPS_PR_REPAIR_ISSUE_ASSIGNEE"
-	local closing_link_step="" progress_step="" prerequisite_step="" durability_push="" durability_cleanup=""
+	local closing_link_step="" progress_step="" prerequisite_step="" durability_push="" durability_cleanup="" runtime_metadata_step=""
 	: "$_thread_count" "$_fingerprint" "$_preview"
 	closing_link_step="$(_prrts_closing_link_step "$repair_number_ref" "$repo_slug_ref")"
 	progress_step="$(_prrts_progress_step "$scanner_path" "$repo_slug_ref" "$repair_number_ref")"
 	prerequisite_step="$(_prrts_prerequisite_step "$scanner_path" "$repo_slug_ref" "$repair_number_ref")"
+	runtime_metadata_step="$(_prrts_runtime_metadata_text)"
 
 	_prrts_ensure_dirs
 	safe_slug="$(_prrts_safe_slug "$repo_slug")"
@@ -586,7 +601,9 @@ ${durability_push}
 ${durability_cleanup}
    Retry a failed or ambiguous push only if the remote head still equals \`\$AIDEVOPS_PR_REPAIR_HEAD_SHA\`, after rerunning the fence.
 6. If the issue criteria are satisfied and focused verification passes, verify
-   the remote PR head equals local HEAD, mark PR #${pr_number} ready, then run
+   the remote PR head equals local HEAD.
+${runtime_metadata_step}
+   Then mark PR #${pr_number} ready and run
    \`"${scanner_path}" mark-complete "${repo_slug_ref}" "${repair_number_ref}" continuation_complete\` exactly once.${closing_link_step}
 7. If a real code, decision, maintainer, or infrastructure blocker prevents a
    ready PR, write a concise local details file and run
