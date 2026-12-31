@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
 """OpenCode v2 top-level `provider.<kind>` error events and model-unavailable
-classification helpers (GH#42641 / GH#42649 / GH#43693).
+classification helpers (GH#42641 / GH#42649 / GH#43693 / GH#43919).
 """
 
 import re
@@ -20,6 +20,10 @@ _MODEL_NOT_FOUND_RESULT = (
     "model_unavailable",
     "404",
     "structured_provider_event|model_not_found",
+)
+_MODEL_NOT_FOUND_LINE_RE = re.compile(
+    r"^model not found:\s+[a-z0-9._-]+/[a-z0-9._:/-]+(?:\.|\s|$)",
+    re.I,
 )
 _MODEL_NOT_FOUND_PLAIN_RE = re.compile(
     r"(?:^|\n|message=[\"'])model not found:\s+[a-z0-9._-]+/[a-z0-9._:/-]+(?:\.|\s|[\"']|$)",
@@ -68,11 +72,11 @@ TRUSTED_PLAINTEXT_PATTERNS = (
         re.I,
     ),
     re.compile(
-        r"^timestamp=.*\blevel=error\b.*(?:\bproviderid=|\bprovider\.quota\b|\bai\.error\.quotaexceeded\b)",
+        r"^timestamp=.*\blevel=error\b.*(?:\bproviderid=|\bprovider\.quota\b|\bai\.error\.quotaexceeded\b|\berror=[\"']?providermodelnotfounderror:)",
         re.I,
     ),
     re.compile(r"^forbidden: request was blocked by a gateway or proxy\.?", re.I),
-    re.compile(r"^model not found:\s+[a-z0-9._-]+/[a-z0-9._:/-]+(?:\.|\s|$)", re.I),
+    _MODEL_NOT_FOUND_LINE_RE,
     re.compile(r"^(?:error:\s*)?providermodelnotfounderror(?::|\s|$)", re.I),
 )
 
@@ -165,8 +169,21 @@ def structured_quota_error(error_name, error):
 
 
 def structured_model_not_found(error_name, error):
-    """GH#43693: recognize OpenCode ProviderModelNotFoundError events."""
-    return _match_structured_error_event(error_name, error, MODEL_NOT_FOUND_EVENT_NAMES, _MODEL_NOT_FOUND_RESULT)
+    """GH#43693 / GH#43919: recognize OpenCode ProviderModelNotFoundError events,
+    including UnknownError envelopes whose data.message starts with
+    'Model not found: <provider>/<model>'.
+    """
+    matched = _match_structured_error_event(error_name, error, MODEL_NOT_FOUND_EVENT_NAMES, _MODEL_NOT_FOUND_RESULT)
+    if matched:
+        return matched
+    data = error.get("data") if isinstance(error.get("data"), dict) else {}
+    message = data.get("message")
+    is_wrapped = (
+        str(error_name or "").lower() == "unknownerror"
+        and isinstance(message, str)
+        and bool(_MODEL_NOT_FOUND_LINE_RE.match(message))
+    )
+    return {"event_result": _MODEL_NOT_FOUND_RESULT} if is_wrapped else None
 
 
 def structured_model_unavailable(record, details):

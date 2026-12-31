@@ -325,6 +325,46 @@ check_classification \
 	'timestamp=2026-12-24T20:30:00Z level=error providerID=openai message="ProviderModelNotFoundError: Model not found: openai/gpt-6.2-terra"' \
 	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
 
+# GH#43919: OpenCode 1.19.6 wraps missing models in UnknownError JSON (followed
+# by a generic UnknownError server wrapper) and emits logfmt stderr with
+# error="ProviderModelNotFoundError: ...". Both classify as model_unavailable
+# while tool-quoted output, unanchored messages, and prose remain default_local.
+check_classification \
+	"opencode_unknown_error_model_not_found" \
+	'{"type": "error", "timestamp": 1798714962925, "error": {"name": "UnknownError", "data": {"message": "Model not found: openai/gpt-6.2-terra. Did you mean: gpt-5.6-terra, gpt-5.6-terra-fast, gpt-5.6-terra-flex?"}}}' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"opencode_unknown_error_model_not_found_followed_by_server_wrapper" \
+	'{"type": "error", "timestamp": 1798714962925, "error": {"name": "UnknownError", "data": {"message": "Model not found: openai/gpt-6.2-terra. Did you mean: gpt-5.6-terra, gpt-5.6-terra-fast, gpt-5.6-terra-flex?"}}}
+{"type": "error", "timestamp": 1798714962926, "error": {"name": "UnknownError", "data": {"message": "Unexpected server error. Check server logs for details."}}}' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"opencode_error_log_run_failed_provider_model_not_found" \
+	'timestamp=2026-12-31T11:02:42.942Z level=ERROR run=e4362ad0 message=failed ref=err_134abd9d error="ProviderModelNotFoundError: Model not found: openai/gpt-6.2-terra. Did you mean: gpt-5.6-terra, gpt-5.6-terra-fast, gpt-5.6-terra-flex?"' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"opencode_unknown_error_model_not_found_in_tool_output_ignored" \
+	'{"type":"tool_use","part":{"state":{"output":"{\"type\":\"error\",\"error\":{\"name\":\"UnknownError\",\"data\":{\"message\":\"Model not found: openai/gpt-6.2-terra. Did you mean: gpt-5.6-terra?\"}}}"}}}' \
+	"local_error" "" "" "" "default_local"
+
+check_classification \
+	"opencode_unknown_error_unanchored_model_not_found_ignored" \
+	'{"type":"error","error":{"name":"UnknownError","data":{"message":"Tool reported: Model not found: openai/gpt-6.2-terra."}}}' \
+	"local_error" "" "" "" "default_local"
+
+check_classification \
+	"opencode_error_log_run_failed_in_tool_output_ignored" \
+	'{"type":"tool_use","part":{"state":{"output":"timestamp=2026-12-31T11:02:42.942Z level=ERROR run=e4362ad0 message=failed ref=err_134abd9d error=\"ProviderModelNotFoundError: Model not found: openai/gpt-6.2-terra\""}}}' \
+	"local_error" "" "" "" "default_local"
+
+check_classification \
+	"untrusted_prose_error_log_provider_model_not_found_ignored" \
+	'Docs example: timestamp=2026-12-31T11:02:42.942Z level=ERROR run=e4362ad0 message=failed error="ProviderModelNotFoundError: Model not found: openai/gpt-6.2-terra"' \
+	"local_error" "" "" "" "default_local"
+
 check_classification \
 	"opencode_model_not_found_in_tool_output_ignored" \
 	'{"type":"tool_use","part":{"state":{"output":"Model not found: openai/gpt-6.2-terra. Did you mean: gpt-5.6-terra?"}}}' \
