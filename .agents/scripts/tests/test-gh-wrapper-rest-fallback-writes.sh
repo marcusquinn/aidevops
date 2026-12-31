@@ -7,6 +7,11 @@
 # Module sourced by test-gh-wrapper-rest-fallback.sh (shares its stubs, pass/fail
 # counters and sandbox). Run the orchestrator, not this file.
 
+if [[ "${BASH_SOURCE[0]}" == "$0" ]] || ! declare -F gh >/dev/null; then
+	printf '%s\n' 'Run test-gh-wrapper-rest-fallback.sh to isolate GitHub writes.' >&2
+	exit 2
+fi
+
 # =============================================================================
 # Test 1: _rest_should_fallback returns 0 (true) when remaining <= 10
 # =============================================================================
@@ -750,6 +755,47 @@ fi
 
 unset STUB_PRIMARY_FAIL
 export STUB_RATE_LIMIT_REMAINING=5000
+
+# GH#43928: exercise the production signer, creator policy and both creation
+# transports. GitHub and the task-to-issue persistence are isolated.
+if (
+	export AIDEVOPS_SIG_CLI=OpenCode AIDEVOPS_SIG_CLI_VERSION=2.6.7 AIDEVOPS_SIG_MODEL=openai/gpt-6.3-astra
+	_gh_current_user_allows_repo_write() { return 0; }
+	_gh_managed_label_names_snapshot() { printf 'creator-harness:opencode-v2\ncreator-model:gpt-6.3-astra\n'; return 0; }
+	# shellcheck source=../issue-sync-helper-push.sh
+	source "${SCRIPTS_DIR}/issue-sync-helper-push.sh"
+	# shellcheck source=../issue-sync-lib-compose.sh
+	source "${SCRIPTS_DIR}/issue-sync-lib-compose.sh"
+	gh_find_issue_by_title() { return 0; }
+	ensure_labels_exist() { return 0; }
+	gh_create_label() { return 0; }
+	add_gh_ref_to_todo() { return 0; }
+	require_task_issue_mapping() { return 0; }
+	report=$'Reproduction:\n```\n<!-- aidevops:sig -->\n```'
+	body=$(_compose_issue_html_notes_and_footer "$report" "" create) || exit 1
+	[[ "$body" == *'Synced from TODO.md'* && "$body" != *'[aidevops.sh]'* ]] || exit 1
+	: >"$GH_CALLS"
+	STUB_PRIMARY_FAIL=1 STUB_RATE_LIMIT_REMAINING=0 \
+		_push_create_issue t9000 owner/repo "$TMP/TODO.md" 't9000: sync' "$body" auto-dispatch "" || exit 1
+	[[ "$_PUSH_CREATED_NUM" == 9999 ]] || exit 1
+	grep -qE -- '--label creator-harness:opencode-v2 .*--label creator-model:gpt-6.3-astra' "$GH_CALLS" || exit 1
+	grep -qE '^api -X POST .*labels\[\]=creator-harness:opencode-v2.*labels\[\]=creator-model:gpt-6.3-astra' "$GH_CALLS" || exit 1
+	: >"$GH_CALLS"
+	_GH_ISSUE_ROUTINE_SECONDS=45 gh_create_issue --repo owner/repo --title 'Routine' --body "$report" --label origin:worker,status:available >/dev/null || exit 1
+	grep -qF 'headless bash routine' "$GH_CALLS" || exit 1
+	grep -qE -- '--label creator-harness:opencode-v2 .*--label creator-model:gpt-6.3-astra' "$GH_CALLS" || exit 1
+	forwarded=$(_compose_issue_html_notes_and_footer "$report" "") || exit 1
+	[[ "$forwarded" == *'[aidevops.sh]'* ]] || exit 1
+	: >"$GH_CALLS"
+	gh_create_issue --repo owner/repo --title 'Forwarded report' --body "$forwarded" --label origin:interactive,status:available >/dev/null || exit 1
+	grep -q '^issue create ' "$GH_CALLS" || exit 1
+	[[ "$(grep -cF '[aidevops.sh]' "$GH_CALLS")" == 1 ]] || exit 1
+	! grep -Eq 'creator-(model|harness):' "$GH_CALLS"
+); then
+	pass "sync labels native and REST creation after a fenced marker; forwarded reports stay signed once and unattributed"
+else
+	fail "creator attribution at publication" "check the sync create, retry and forwarded signature boundaries"
+fi
 
 # GH#40380: exercise both public create wrappers at healthy GraphQL quota.
 # Stub only issue lifecycle preparation; retain native capture, classification,

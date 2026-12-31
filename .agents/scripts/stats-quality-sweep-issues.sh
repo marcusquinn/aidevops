@@ -191,9 +191,6 @@ _quality_issue_create_dashboard() {
 		--description "Auto-created by stats-functions.sh quality sweep" --force 2>/dev/null || true
 
 	local qa_body="Persistent dashboard for automated code quality and simplification routines (ShellCheck, Qlty, SonarCloud, Codacy, CodeRabbit). The supervisor posts findings here and creates actionable issues from them. **Do not close this issue.**"
-	local qa_sig=""
-	qa_sig=$("${HOME}/.aidevops/agents/scripts/gh-signature-helper.sh" footer --body "$qa_body" 2>/dev/null || true)
-	qa_body="${qa_body}${qa_sig}"
 
 	issue_number=$(gh_create_issue --repo "$repo_slug" \
 		--title "Code Audit Routines" \
@@ -388,10 +385,6 @@ Verification:
 ## Current diagnostics
 
 ${sonar_section}"
-
-	local gate_sig=""
-	gate_sig=$("${HOME}/.aidevops/agents/scripts/gh-signature-helper.sh" footer --body "$issue_body" 2>/dev/null || true)
-	issue_body="${issue_body}${gate_sig}"
 
 	if gh_create_issue --repo "$repo_slug" \
 		--title "$issue_title" \

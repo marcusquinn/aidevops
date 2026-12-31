@@ -444,18 +444,6 @@ _gh_wrapper_has_rendered_sig_footer() {
 	return $?
 }
 
-# GH#43928: trusted in-process helpers that pre-sign a body (via
-# gh-signature-helper.sh footer) call this with that body to hand the rendered
-# footer to gh_create_issue, which consumes and clears it once. Never call it
-# with externally supplied/forwarded bodies (GH#43868 trust boundary).
-# Prints nothing and returns 0 when the body has no rendered footer.
-_gh_wrapper_presigned_footer() {
-	local body="${1:-}"
-	_gh_wrapper_has_rendered_sig_footer <<<"$body" || return 0
-	printf '%s\n' "$body" | LC_ALL=C awk '$0 == "<!-- aidevops:sig -->" { f = 1 } f { print }'
-	return 0
-}
-
 _gh_wrapper_auto_sig_close_comment() {
 	local sig_helper="$1"
 	shift
@@ -483,7 +471,12 @@ _gh_wrapper_auto_sig_inline() {
 		grep -Eq '^<!-- aidevops:origin:(interactive|worker) -->$' <<<"$body_val" && return 0
 		sig_footer=$'\n'"<!-- aidevops:$(session_origin_label) -->"
 	else
-		sig_footer=$("$sig_helper" footer --body "$body_val" 2>/dev/null || echo "")
+		# GH#43928: routine callers select accounting, never the footer text.
+		local -a accounting=()
+		if [[ "${_GH_ISSUE_ROUTINE_SECONDS:-}" =~ ^[0-9]+$ ]]; then
+			accounting=(--no-session --tokens 0 --session-type routine --time "$_GH_ISSUE_ROUTINE_SECONDS")
+		fi
+		sig_footer=$("$sig_helper" footer --body "$body_val" ${accounting[@]+"${accounting[@]}"} 2>/dev/null || echo "")
 		_GH_WRAPPER_GENERATED_FOOTER="$sig_footer"
 	fi
 	[[ -z "$sig_footer" ]] && return 0

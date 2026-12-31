@@ -123,6 +123,23 @@ _push_lock_created_issue() {
 	return 0
 }
 
+# GH#43928: reuse the signing and creator-label steps without gh_create_issue's
+# post-create mutations. Sync must verify the mapping before locking or assigning.
+_push_prepare_creation_body() {
+	local repo="$1" body="$2" labels="$3"
+	local _GH_WRAPPER_GENERATED_FOOTER=""
+	_PUSH_CREATION_BODY="$body"
+	_PUSH_CREATION_CREATOR_ARGS=()
+	declare -F _gh_wrapper_auto_sig >/dev/null || return 0
+	_gh_wrapper_auto_sig --body "$body"
+	_PUSH_CREATION_BODY="${_GH_WRAPPER_SIG_MODIFIED_ARGS[1]}"
+	[[ -n "$_GH_WRAPPER_GENERATED_FOOTER" ]] || return 0
+	managed_creator_label_args "$repo" "$_GH_WRAPPER_GENERATED_FOOTER" \
+		_gh_current_user_allows_repo_write _gh_managed_label_names_snapshot _gh_managed_label_create_runner --label "$labels"
+	_PUSH_CREATION_CREATOR_ARGS=(${_MANAGED_CREATOR_ARGS[@]+"${_MANAGED_CREATOR_ARGS[@]}"})
+	return 0
+}
+
 # _push_create_issue: create a GitHub issue for task_id with race-condition guard.
 # Sets _PUSH_CREATED_NUM on success (empty on failure/skip).
 # Returns 0=created, 1=skipped (race), 2=error.
@@ -150,21 +167,21 @@ _push_create_issue() {
 		return 1
 	fi
 
-	# t3039: args without the "issue create" sub-command prefix so the same
-	# array can be passed to both gh issue create and _rest_issue_create.
+	# Both transports receive the same signed body and label arguments.
+	_push_prepare_creation_body "$repo" "$body" "$all_labels"
+	body="$_PUSH_CREATION_BODY"
 	local -a args=("--repo" "$repo" "--title" "$title" "--body" "$body" "--label" "$all_labels")
 	[[ -n "$assignee" ]] && args+=("--assignee" "$assignee")
+	args+=(${_PUSH_CREATION_CREATOR_ARGS[@]+"${_PUSH_CREATION_CREATOR_ARGS[@]}"})
 
 	# GH#15234 Fix 1: gh issue create may return empty stdout (e.g. when label
 	# application fails after issue creation) while still creating the issue
 	# server-side. Treat empty URL or non-zero exit as a soft failure and attempt
 	# a recovery lookup before declaring an error. Stderr is merged into the
 	# combined output for diagnostics without requiring a temp file.
-	# GH#43928: hand the in-process pre-signed footer to the creation shim.
-	local url gh_exit combined presigned_footer
-	presigned_footer=$(_gh_wrapper_presigned_footer "$body" 2>/dev/null || true)
+	local url gh_exit combined
 	{
-		combined=$(_GH_WRAPPER_PREGENERATED_FOOTER="$presigned_footer" gh issue create "${args[@]}" 2>&1) # aidevops-allow: raw-gh-wrapper
+		combined=$(gh issue create "${args[@]}" 2>&1) # aidevops-allow: raw-gh-wrapper
 		gh_exit=$?
 	} || true
 	# t3039: REST fallback when GraphQL is exhausted.

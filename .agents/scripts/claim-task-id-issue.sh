@@ -572,7 +572,7 @@ _compose_issue_body() {
 		# recognises this body as framework-generated and refreshes it on future
 		# sync passes. The empty second argument skips HTML implementation notes.
 		if [[ "$(type -t _compose_issue_html_notes_and_footer 2>/dev/null)" == "function" ]]; then
-			body=$(_compose_issue_html_notes_and_footer "$body" "")
+			body=$(_compose_issue_html_notes_and_footer "$body" "" create)
 		fi
 
 		log_info "Inlined brief into issue body for ${task_id} (${#body} chars)"
@@ -605,14 +605,7 @@ _compose_issue_body() {
 		body=$(_compose_issue_brief_workflow_reference "$body")
 	fi
 
-	# t1899: Append provenance signature footer (AGENTS.md signature rule)
-	local sig_helper="${SCRIPT_DIR}/gh-signature-helper.sh"
-	if [[ -x "$sig_helper" ]]; then
-		local sig_footer
-		sig_footer=$("$sig_helper" footer --body "$body" 2>/dev/null || echo "")
-		[[ -n "$sig_footer" ]] && body="$body"$'\n'"$sig_footer"
-	fi
-
+	# gh_create_issue must generate the footer itself to establish authorship.
 	echo "$body"
 	return 0
 }

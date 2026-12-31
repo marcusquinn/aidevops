@@ -727,14 +727,6 @@ _create_phase_child_issue() {
 	issue_body=$(_build_phase_child_body \
 		"$parent_issue" "$parent_title" "$phase_num" "$phase_desc" "$repo_slug" "$trigger_reason")
 
-	# Append signature footer
-	local _phase_sig=""
-	local _sig_helper="${AGENTS_DIR:-${HOME}/.aidevops/agents}/scripts/gh-signature-helper.sh"
-	if [[ -x "$_sig_helper" ]]; then
-		_phase_sig=$("$_sig_helper" footer --no-session --tokens 0 \
-			--session-type routine 2>/dev/null || true)
-	fi
-
 	local issue_title="Phase ${phase_num} of #${parent_issue}: ${phase_desc}"
 	local child_tier="tier:standard"
 	if _phase_labels_has "$parent_labels" "tier:thinking"; then
@@ -746,10 +738,10 @@ _create_phase_child_issue() {
 	# gh_create_issue is always available via shared-constants.sh (sourced
 	# by pulse-wrapper.sh before this module). Handles origin labelling
 	# and signature injection automatically.
-	new_issue_url=$(gh_create_issue --repo "$repo_slug" \
+	new_issue_url=$(_GH_ISSUE_ROUTINE_SECONDS=0 gh_create_issue --repo "$repo_slug" \
 		--title "$issue_title" \
 		--label "$issue_labels" \
-		--body "${issue_body}${_phase_sig}" 2>>"$_log")
+		--body "$issue_body" 2>>"$_log")
 
 	if [[ -n "${new_issue_url:-}" ]] && declare -F _phase_link_native_sub_issue >/dev/null 2>&1; then
 		local created_num=""

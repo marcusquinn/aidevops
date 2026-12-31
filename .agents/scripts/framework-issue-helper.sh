@@ -437,28 +437,6 @@ EOF
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# _append_signature_footer BODY
-#
-# Appends the gh signature footer to BODY if the helper is available.
-# Prints the (possibly augmented) body to stdout.
-# ─────────────────────────────────────────────────────────────────────────────
-_append_signature_footer() {
-	local body="$1"
-	local sig_helper="${SCRIPT_DIR}/gh-signature-helper.sh"
-
-	if [[ -x "$sig_helper" ]]; then
-		local sig_footer
-		sig_footer=$("$sig_helper" footer --body "$body" 2>/dev/null || echo "")
-		if [[ -n "$sig_footer" ]]; then
-			body="${body}${sig_footer}"
-		fi
-	fi
-
-	printf '%s' "$body"
-	return 0
-}
-
-# ─────────────────────────────────────────────────────────────────────────────
 # _emit_issue_result ISSUE_URL
 #
 # Extracts the issue number from ISSUE_URL and prints structured output.
@@ -579,8 +557,6 @@ log_framework_issue() {
 		body="${body}"$'\n\n'"## Dispatch Hold"$'\n\n'"${hold_reason}"
 	fi
 
-	body=$(_append_signature_footer "$body")
-
 	local -a issue_labels=()
 	case "$auto_dispatch" in
 	proposal) issue_labels=("enhancement" "hold-for-review") ;;
@@ -617,12 +593,10 @@ log_framework_issue() {
 		create_args+=(--label "$create_label")
 	done
 
-	local issue_url presigned_footer=""
-	# GH#43928: body was pre-signed in-process by _append_signature_footer.
-	if declare -F _gh_wrapper_presigned_footer >/dev/null 2>&1; then
-		presigned_footer=$(_gh_wrapper_presigned_footer "$body")
-	fi
-	issue_url=$(_GH_WRAPPER_PREGENERATED_FOOTER="$presigned_footer" gh_create_issue "${create_args[@]}" 2>&1) || {
+	# Caller text may include a forwarded signature. Only the wrapper can
+	# distinguish it from a footer it just generated (GH#43868, GH#43928).
+	local issue_url
+	issue_url=$(gh_create_issue "${create_args[@]}" 2>&1) || {
 		log_error "Failed to create issue: $issue_url"
 		return 1
 	}

@@ -620,11 +620,6 @@ _cb_create_new_issue() {
 	local last_task_id="${4:-unknown}"
 	local last_failure_reason="${5:-unknown}"
 
-	# Append signature footer
-	local sig_footer=""
-	sig_footer=$("${HOME}/.aidevops/agents/scripts/gh-signature-helper.sh" footer --body "$body" 2>/dev/null || true)
-	body="${body}${sig_footer}"
-
 	gh label create "circuit-breaker" \
 		--repo "$repo_slug" \
 		--description "Supervisor circuit breaker tripped — dispatch paused" \
@@ -789,13 +784,6 @@ _cb_file_investigation_task() {
 		_cb_log_warn "investigation body composition failed for trip #${trip_issue_num}; not filing auto-dispatch issue"
 		return 1
 	fi
-
-	# Append signature footer to the investigation body. The gh wrapper also
-	# auto-injects when invoked via PATH, but appending here keeps the body
-	# self-contained for any caller path that bypasses the wrapper.
-	local sig_footer=""
-	sig_footer=$("${HOME}/.aidevops/agents/scripts/gh-signature-helper.sh" footer --body "$body" 2>/dev/null || true)
-	body="${body}${sig_footer}"
 
 	local title
 	title="Investigate circuit-breaker trip #${trip_issue_num}: ${last_failure_reason} after ${failure_count} consecutive failures"
