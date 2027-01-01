@@ -218,10 +218,9 @@ _dlw_post_sealed_helper_error_notice() {
 		printf '<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->\n'
 		printf '<!-- sealed-retirement-helper-error -->\n'
 		printf '## Dispatch paused: sealed worktree retirement helper error\n\n'
-		printf 'A sealed worktree for this issue could not be retired because the lifecycle helper failed (`%s`, aidevops `%s`). Automatic dispatch is holding this issue without posting claims until the worktree state changes or aidevops is updated.\n\n' \
+		printf "A sealed worktree for this issue could not be retired because the lifecycle helper failed (\`%s\`, aidevops \`%s\`). Automatic dispatch is holding this issue without posting claims until the worktree state changes or aidevops is updated.\n\n" \
 			"$helper_detail" "$version"
-		# shellcheck disable=SC2016 # Markdown backticks are intentional literals.
-		printf 'Inspect runner `pulse.log` for `worktree_reuse_sealed_generation issue=#%s` and run `worktree-helper.sh remove <worktree>` locally to inspect or clear the worktree.\n' "$issue"
+		printf "Inspect runner \`pulse.log\` for \`worktree_reuse_sealed_generation issue=#%s\` and run \`worktree-helper.sh remove <worktree>\` locally to inspect or clear the worktree.\n" "$issue"
 		printf '<!-- ops:end -->\n'
 	} >"$body_file"
 	if declare -F gh_issue_comment >/dev/null 2>&1; then

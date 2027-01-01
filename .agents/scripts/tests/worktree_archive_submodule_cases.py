@@ -3,8 +3,6 @@
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 """Submodule (160000 gitlink) archive and refusal cases (GH#43957)."""
 
-import json
-import os
 from pathlib import Path
 import shutil
 

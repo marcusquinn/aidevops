@@ -90,7 +90,8 @@ ARCHIVE_SOURCES = (
     "worktree_archive_registration.py", "worktree_archive_restore.py",
     "worktree_archive_runtime_config.py", "worktree_archive_scratch.py",
     "worktree_archive_snapshot.py", "worktree_archive_sparse.py",
-    "worktree_archive_state.py", "worktree_archive_submodules.py",
+    "worktree_archive_state.py", "worktree_archive_submodule_paths.py",
+    "worktree_archive_submodules.py",
     "worktree_archive_unsealed.py",
     "worktree_archive_untracked.py", "worktree_archive_xattrs.py",
 )

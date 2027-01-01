@@ -50,30 +50,34 @@ def intent_to_add_differs(root, index):
             != git(root, "diff", *options, "--ita-invisible-in-index"))
 
 
-def inventories(root, include_ignored=False, *, index=None, untracked=True, allow_gitlinks=False):
+def require_no_git_filters(root, paths):
+    """Refuse tracked paths carrying Git clean/smudge filters (including LFS)."""
+    if not paths:
+        return
+    attributes = git(root, "check-attr", "-z", "--stdin", "filter", data=b"\0".join(sorted(paths)) + b"\0")
+    fields = attributes.split(b"\0")
+    if any(value not in (b"unspecified", b"unset") for value in fields[2::3]):
+        raise ValueError("Git filters, including local LFS payloads, require separate preservation")
+
+
+def inventories(root, include_ignored=False, *, index=None, untracked=True):
     """Return (index, paths) after the Git-filter/LFS guard.
 
     untracked=False runs only the guard and returns tracked paths, for callers
     that discard the path list and list untracked files themselves.
-    allow_gitlinks=True is passed only after `validate_submodules` proved every
-    160000 entry holds nothing unrepresented (GH#43957).
     """
     if index is None:
         index = git(root, "ls-files", "--stage", "-z")
-    allowed_modes = (b"100644", b"100755", b"120000", b"160000") if allow_gitlinks else (b"100644", b"100755", b"120000")
     paths = set()
     for entry in index.split(b"\0"):
         if not entry:
             continue
         metadata, path = entry.split(b"\t", 1)
         mode, _, stage = metadata.split()
-        if stage != b"0" or mode not in allowed_modes:
+        if stage != b"0" or mode not in (b"100644", b"100755", b"120000"):
             raise ValueError("submodules or unmerged entries require separate preservation")
         paths.add(path)
-    attributes = git(root, "check-attr", "-z", "--stdin", "filter", data=b"\0".join(sorted(paths)) + b"\0") if paths else b""
-    fields = attributes.split(b"\0")
-    if any(value not in (b"unspecified", b"unset") for value in fields[2::3]):
-        raise ValueError("Git filters, including local LFS payloads, require separate preservation")
+    require_no_git_filters(root, paths)
     if not untracked:
         return index, sorted(paths)
     excludes = () if include_ignored else ("--exclude-standard",)
