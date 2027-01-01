@@ -59,6 +59,7 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
 REGISTRY_TESTS = ("test_storage.py", "test_events.py", "test_launch.py", "test_admission.py",
                   "test_admitted_launch.py", "test_directory_handle.py", "test_cleanup_policy.py",
                   "test_creation.py", "test_preservation.py", "test_retirement.py",
+                  "test_retirement_resume.py", "test_retirement_cleanup.py",
                   "test_admission_recovery.py", "test_absence.py", "test_local_archive_verification.py")
 ARCHIVE_SOURCES = (
     "native_git.py", "runtime-env.sh", "mkdir-exclusive.sh",

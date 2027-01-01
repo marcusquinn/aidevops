@@ -26,6 +26,8 @@ DEFAULT_CHUNK_SIZE = 4
 HEAVY_MODULE_PRIORITY: dict[str, int] = {
     "tests.test_launcher_paths": 0,
     "tests.test_retirement": 1,
+    "tests.test_retirement_resume": 1,
+    "tests.test_retirement_cleanup": 1,
     "tests.test_preservation": 2,
     "tests.test_foreign_retirement": 3,
     "tests.test_local_archive_verification": 4,
