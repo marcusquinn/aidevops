@@ -93,6 +93,10 @@ gh() {
 		return 0
 	fi
 	if [[ "$first" == "run" && "$second" == "view" ]]; then
+		if [[ "${GH_LOG_SCENARIO:-}" == "single_red_suite" ]]; then
+			printf '%s\n' $'Run all shell suites\tRun every root suite\t2027-01-01T12:21:26.5245551Z ##[error]1 red suite(s) on main; see the suite-health artifact'
+			return 0
+		fi
 		if [[ "${GH_LOG_SCENARIO:-}" == "three_column_suite_health" ]]; then
 			printf '%s\n' $'Run all shell suites on main\tUNKNOWN STEP\t2026-11-22T11:38:40.4688485Z * [new branch] planning/suite-timeout-budgets-follow-up -> origin/planning/suite-timeout-budgets-follow-up'
 			printf '%s\n' $'Run all shell suites on main\tRun every root suite\t2026-11-22T12:21:26.5245551Z ##[error]116 red suites on main (storm bound 10); see the suite-health artifact'
@@ -379,8 +383,9 @@ unset GH_RUNS_JSON GH_LOG_SCENARIO
 sched_runs='{"workflow_runs":[{"id":11,"workflow_id":21,"name":"Shell Suite Main Health","event":"schedule","status":"completed","conclusion":"failure","created_at":"2026-11-20T03:00:00Z","head_branch":"main"}]}'
 sched_selected=$(select_current_workflow_failures_json "$sched_runs" "main")
 assert_equals "GH#39472 single failed scheduled run is selected" "1" "$(printf '%s\n' "$sched_selected" | jq 'length')"
-sched_events='[{"repo":"marcusquinn/aidevops","source_kind":"workflow","source_ref":"schedule:11","source_url":"u","check_name":"Shell Suite Main Health","conclusion":"failure","signature":"sig","is_infra":false}]'
+sched_events=$(GH_RUNS_JSON="$sched_runs" GH_LOG_SCENARIO=single_red_suite AIDEVOPS_IGNORE_WORKER_RESERVE=1 extract_failed_events_json "48" "100" "marcusquinn/aidevops" "true" "8" "false")
 sched_clusters=$(build_repo_clusters_json "$sched_events")
+assert_equals "GH#43956 scheduled report preserves the single red suite annotation" "##[error]1 red suite(s) on main; see the suite-health artifact" "$(printf '%s\n' "$sched_clusters" | jq -r '.[].signature')"
 assert_equals "GH#39472 scheduled cluster is flagged" "true" "$(printf '%s\n' "$sched_clusters" | jq -r '.[0].scheduled')"
 nonsched_clusters=$(build_repo_clusters_json "$(printf '%s\n' "$sched_events" | jq -c '.[0].source_ref="push:11"')")
 assert_equals "GH#39472 non-scheduled single event is not flagged" "false" "$(printf '%s\n' "$nonsched_clusters" | jq -r '.[0].scheduled')"
