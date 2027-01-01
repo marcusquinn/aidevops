@@ -381,6 +381,22 @@ _release_dispatch_claim_on_abort() {
 			gh api "repos/${repo_slug}/issues/comments/${_claim_comment_id}" \
 				--method DELETE >/dev/null 2>>"$LOGFILE" || true
 		fi
+		# GH#43957: if _dlw_begin_prelaunch posted a DISPATCH_LEASE phase=prelaunch
+		# comment for this aborted attempt, delete it too so pre-launch aborts
+		# (e.g. worktree_reuse_sealed_generation) do not leave orphan leases that
+		# accumulate into the zero-output backoff storm.
+		if [[ -n "${_dlw_prelaunch_lease_started_utc:-}" && -n "${_claim_lease_token:-}" ]]; then
+			local _lease_ids="" _lease_id=""
+			_lease_ids=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments?since=${_dlw_prelaunch_lease_started_utc}&per_page=100" 2>/dev/null |
+				jq -r --arg self "$self_login" --arg token "${_claim_lease_token}" \
+					'.[]? | select((.user.login // "") == $self and ((.body // "") | contains("DISPATCH_LEASE phase=prelaunch ") and contains("lease_token=" + $token))) | .id // empty' 2>/dev/null) || _lease_ids=""
+			while IFS= read -r _lease_id; do
+				[[ "$_lease_id" =~ ^[1-9][0-9]*$ && "$_lease_id" != "$_claim_comment_id" ]] || continue
+				gh api "repos/${repo_slug}/issues/comments/${_lease_id}" \
+					--method DELETE >/dev/null 2>>"$LOGFILE" || true
+			done <<<"$_lease_ids"
+			_dlw_prelaunch_lease_started_utc=""
+		fi
 		echo "[dispatch_with_dedup] Deleted dispatch claim ${_claim_comment_id} for pre-launch abort #${issue_number} (${reason}) — no worker started, audit trail noise eliminated (t3549)" >>"$LOGFILE"
 		_claim_comment_id=""
 		return 0
@@ -664,6 +680,7 @@ dispatch_with_dedup() {
 	# scope first. Without this, set -u crashes the wrapper on every dispatch,
 	# SIGTERM-ing all active workers.
 	local _claim_comment_id=""
+	local _dlw_prelaunch_lease_started_utc=""
 	_dlw_sealed_hold_active "$repo_path" "$issue_number" "$repo_slug" && return 1
 
 	# GH#17503: Claim comments are NEVER deleted — they form the audit trail.

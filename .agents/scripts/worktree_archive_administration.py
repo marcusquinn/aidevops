@@ -47,13 +47,17 @@ def admin_directory_allowed(name, linked=False):
             or any(name.startswith(prefix) for prefix in PRIVATE_PREFIXES))
 
 
-def administration_files(admin, directory, linked, allow_merge=False):
+def administration_files(admin, directory, linked, allow_merge=False, allow_modules=False):
     files = {}
     for entry in sorted(directory.iterdir()):
         name = entry.relative_to(admin).as_posix()
         validate_admin_entry(entry, name, allow_merge)
         # Validate before ignoring: symlinks and non-files remain refused.
         if name in IGNORED_ADMIN_FILES[linked] and entry.is_file():
+            continue
+        if allow_modules and name == "modules" and entry.is_dir():
+            # GH#43957: accepted only when `validate_submodules` accounted for
+            # every gitdir under `<admin>/modules` in this pass.
             continue
         if entry.is_dir() and admin_directory_allowed(name, linked):
             files.update(administration_files(admin, entry, linked, allow_merge))
@@ -76,7 +80,7 @@ def validate_admin_config(root, admin):
                 raise ValueError('git_admin:location_dependent_config:' + key.decode('ascii'))
 
 
-def administration(root, allow_merge=False, *, dirs=(None, None)):
+def administration(root, allow_merge=False, *, dirs=(None, None), allow_modules=False):
     """Read only explicitly supported per-worktree administration, never common config.
 
     Callers may pass dirs=(admin, common[, shared_index]) resolved earlier in the
@@ -84,7 +88,7 @@ def administration(root, allow_merge=False, *, dirs=(None, None)):
     """
     admin, common, *probe = dirs
     admin, common = (admin, common) if admin and common else git_dirs(root)
-    files = administration_files(admin, admin, admin.resolve() != common.resolve(), allow_merge)
+    files = administration_files(admin, admin, admin.resolve() != common.resolve(), allow_merge, allow_modules)
     fetch_head_roots(files.get("FETCH_HEAD", ""))
     if "AUTO_MERGE" in files:
         validate_auto_merge(root, auto_merge_oid(bytes.fromhex(files["AUTO_MERGE"])))

@@ -433,3 +433,90 @@ else
 	fail "sealed rejected-head skip fence (GH#42448)"
 fi
 
+test_sealed_helper_error_hold_and_prelaunch_lease_cleanup() (
+	# GH#43957: deterministic helper errors hold for 24h (waking on version
+	# upgrade), post one sanitized path-free notice, and pre-launch aborts
+	# delete any matching DISPATCH_LEASE phase=prelaunch comment alongside the claim.
+	local sandbox="${TMP}/sealed-helper-err" repo_slug="owner/repo"
+	mkdir -p "$sandbox/holds" || return 1
+	export AIDEVOPS_DISPATCH_SEALED_HOLD_DIR="$sandbox/holds"
+	local LOGFILE="$sandbox/diagnostic.log" err_file="$sandbox/err.log"
+	local notice_file="$sandbox/notices.log" notice_count=0 mock_ver="3.39.501"
+	unset _PULSE_DISPATCH_WORKER_SYSTEMD_LOADED
+	source "${SCRIPTS_DIR}/pulse-dispatch-sealed-worktree.sh"
+	eval "$(awk '/^_release_dispatch_claim_on_abort\(\) \{/,/^}$/ { print }' "${SCRIPTS_DIR}/pulse-dispatch-core.sh")"
+	_dlw_sealed_hold_version() { printf '%s\n' "$mock_ver"; }
+	_dlw_sealed_snapshot() { printf 'snap-abc123\n'; }
+	gh_issue_comment() {
+		local body_path=""
+		while [[ $# -gt 0 ]]; do
+			[[ "$1" == "--body-file" ]] && { body_path="$2"; shift 2; continue; }
+			shift
+		done
+		cat "$body_path" >>"$notice_file"
+		notice_count=$((notice_count + 1))
+		return 0
+	}
+
+	# 1. Unexpected helper error classifies as deterministic helper error (sanitized, no paths).
+	printf '[worker-lifecycle] retirement-refused status=unavailable detail=unexpected-error error=CalledProcessError helper=worktree_archive_snapshot.py path=/private/secret/path rc=1\n' >"$err_file"
+	_dlw_classify_retirement_refusal "$err_file"
+	[[ "$_DLW_SEALED_REASON" == "guarded_retirement_helper_error" ]] || return 1
+	[[ "$_DLW_SEALED_HELPER_DETAIL" == *"helper=worktree_archive_snapshot.py"* ]] || return 1
+	[[ "$_DLW_SEALED_HELPER_DETAIL" != *"/private/secret/path"* ]] || return 1
+
+	# 2. Named git_admin refusal also classifies as deterministic helper error.
+	printf '[worker-lifecycle] retirement-refused status=held helper_reason=git_admin:submodule_dirty rc=1\n' >"$err_file"
+	_dlw_classify_retirement_refusal "$err_file"
+	[[ "$_DLW_SEALED_REASON" == "guarded_retirement_helper_error" ]] || return 1
+	[[ "$_DLW_SEALED_HELPER_DETAIL" == *"helper_reason=git_admin:submodule_dirty"* ]] || return 1
+
+	# 3. Transient refusals stay guarded_retirement_refused (300s TTL).
+	printf '[worker-lifecycle] retirement-refused status=refused detail=live-owner rc=1\n' >"$err_file"
+	_dlw_classify_retirement_refusal "$err_file"
+	[[ "$_DLW_SEALED_REASON" == "guarded_retirement_refused" && -z "$_DLW_SEALED_HELPER_DETAIL" ]] || return 1
+	printf '[worker-lifecycle] retirement-refused status=unavailable detail=git-timeout rc=1\n' >"$err_file"
+	_dlw_classify_retirement_refusal "$err_file"
+	[[ "$_DLW_SEALED_REASON" == "guarded_retirement_refused" && -z "$_DLW_SEALED_HELPER_DETAIL" ]] || return 1
+
+	# 4. Recording deterministic helper error posts notice ONCE and holds beyond 300s.
+	local hold_file=""
+	hold_file=$(_dlw_sealed_hold_file 43957 "$repo_slug") || return 1
+	_dlw_sealed_hold_record /fixture 43957 "$repo_slug" "guarded_retirement_helper_error" "snap-abc123" "detail=unexpected-error helper=worktree_archive_snapshot.py" || return 1
+	_dlw_sealed_hold_record /fixture 43957 "$repo_slug" "guarded_retirement_helper_error" "snap-abc123" "detail=unexpected-error helper=worktree_archive_snapshot.py" || return 1
+	[[ "$notice_count" -eq 1 ]] || return 1
+	grep -q 'sealed-retirement-helper-error' "$notice_file" || return 1
+	grep -q 'helper=worktree_archive_snapshot.py' "$notice_file" || return 1
+	# Age stamp past 300s (e.g. 600s ago): hold must STILL be active on same version.
+	local aged_stamp=$(($(date +%s) - 600))
+	jq --argjson s "$aged_stamp" '.stamp = $s' "$hold_file" >"${hold_file}.tmp" && mv "${hold_file}.tmp" "$hold_file" || return 1
+	_dlw_sealed_hold_active /fixture 43957 "$repo_slug" || return 1
+	[[ "$_DLW_SEALED_HOLD_REASON" == "guarded_retirement_helper_error" ]] || return 1
+	# Version upgrade immediately clears the hold without waiting 24h.
+	mock_ver="3.39.502"
+	_dlw_sealed_hold_active /fixture 43957 "$repo_slug" && return 1
+
+	# 5. Pre-launch abort deletes both DISPATCH_CLAIM and matching DISPATCH_LEASE phase=prelaunch.
+	local _claim_comment_id=501 _claim_lease_token="tok-43957"
+	local _dlw_prelaunch_lease_started_utc="2027-01-01T21:00:00Z"
+	local gh_log="$sandbox/gh-abort.log"
+	gh() {
+		printf '%s\n' "$*" >>"$gh_log"
+		if [[ "$1" == "api" && "$2" == *"issues/43957/comments?since="* ]]; then
+			printf '%s\n' '[{"id":501,"user":{"login":"runner"},"body":"DISPATCH_CLAIM nonce=tok-43957"},{"id":502,"user":{"login":"runner"},"body":"DISPATCH_LEASE phase=prelaunch lease_token=tok-43957"},{"id":503,"user":{"login":"other"},"body":"DISPATCH_LEASE phase=prelaunch lease_token=tok-43957"}]'
+		fi
+		return 0
+	}
+	_release_dispatch_claim_on_abort 43957 "$repo_slug" runner "worker_launch_rc_2:worktree_reuse_sealed_generation" || return 1
+	grep -q 'repos/owner/repo/issues/comments/501 --method DELETE' "$gh_log" || return 1
+	grep -q 'repos/owner/repo/issues/comments/502 --method DELETE' "$gh_log" || return 1
+	! grep -q 'repos/owner/repo/issues/comments/503 --method DELETE' "$gh_log" || return 1
+	[[ -z "$_claim_comment_id" && -z "$_dlw_prelaunch_lease_started_utc" ]] || return 1
+	return 0
+)
+if test_sealed_helper_error_hold_and_prelaunch_lease_cleanup; then
+	pass "deterministic sealed helper-error 24h/version-aware hold, single sanitized notice, and prelaunch lease abort cleanup (GH#43957)"
+else
+	fail "sealed helper-error hold and prelaunch lease cleanup (GH#43957)"
+fi
+

@@ -532,6 +532,11 @@ _dlw_renew_prelaunch_lease() {
 
 	_dlw_append_lifecycle_log "$worker_log" "$attempt_id" \
 		"dispatcher_prelaunch_lease_renew_start session=${session_key} pid=$$"
+	# GH#43957: record UTC boundary before posting a prelaunch lease so an
+	# immediate pre-launch abort can delete any matching lease comment too.
+	if [[ -z "${_dlw_prelaunch_lease_started_utc:-}" ]]; then
+		_dlw_prelaunch_lease_started_utc=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)
+	fi
 	# Capture helper stderr in memory only (stdout stays discarded) so the
 	# allowlisted denial reason can be attributed; raw text is never logged.
 	# GH#41344: the transition re-reads the claim thread, so it is bounded by the
