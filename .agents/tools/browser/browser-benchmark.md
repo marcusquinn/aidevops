@@ -50,6 +50,27 @@ Stagehand is not recommended; it is available only when the user explicitly asks
 | Stagehand v3 (historical script) | Full (AI-dependent latency) | Existing `bench-stagehand.mjs` targets the older SDK; keep its result separate from v4. |
 | Stagehand v4.1.0 | Opt-in isolated local browser; AI extraction needs explicit model/key | `bash .agents/scripts/stagehand-v4-helper.sh setup`; a deterministic like-for-like page-extraction comparison is below; the full test matrix is not yet run on v4. |
 | Playwriter (legacy, not recommended) | Full | Retained only for historical comparison; skip unless explicitly benchmarking an existing setup |
+| Blood Browser 0.1.14 (opt-in candidate) | Extraction CLI + Playwright `executablePath` drop-in; not visual QA | `aidevops blood-browser setup` (host) or `setup --sandbox docker`; see below |
+
+### Blood Browser opt-in candidate
+
+Benchmark only when explicitly requested; it never replaces the Playwright
+default. Run two workloads and keep them separate:
+
+- **Light extraction:** the same URL list via `aidevops blood-browser render URL... --outputs markdown,text -j 4 --block image,font,media --timings` vs sequential Playwright `chromium-headless-shell`. Use `--sandbox docker` for any third-party page; loopback fixtures run on the host.
+- **JS-heavy SPA / E2E:** the same Playwright suite launched with `executablePath`, `args` and `env` from `aidevops blood-browser path --json` vs stock Chromium. Keep `workers` identical.
+
+Report wall time, peak RSS and process count (e.g. `/usr/bin/time -v` or
+`ps` sampling), plus **extraction parity**: per-URL text/markdown equality
+or row counts against Playwright, and the pass/fail set per test. A faster run
+with missing content is a failure. JIT is off by default; Linux x86-64 JIT
+results need `--jit` with `--sandbox docker` or `CI=true` on a disposable runner
+and must be labelled as such. Apple silicon has no JS JIT.
+
+Issue #43952 reported (not re-run here): 12-page synthetic extraction `97 ms` /
+`36.2 MiB` vs Playwright `1,213 ms` / `317.3 MiB`; a 6-site sandboxed crawl at
+`-j 3` with blocking `6.77 s` vs `18.05 s`; a 19-test Next.js E2E suite passed
+19/19 at ~3x lower peak RSS but ~2.5x slower on Apple silicon.
 
 ## Running Benchmarks
 

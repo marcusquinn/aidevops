@@ -46,7 +46,8 @@ replacing them.
 ```text
 EXTRACT?
   Web search + crawl → WaterCrawl | Bulk CSS/XPath → Crawl4AI | One-off authenticated → curl-copy
-  Explicit Blood Browser request + trusted, non-sensitive JS test page → aidevops blood-browser (blood-browser.md; experimental, not sandboxed)
+  Explicit Blood Browser request + trusted, non-sensitive JS test page → aidevops blood-browser (blood-browser.md; experimental, host runs not sandboxed)
+    Untrusted public pages → only with --sandbox docker (pinned image, read-only, no mounts/env) | Disposable Playwright suites → blood-browser path --json
   Need login first → isolated headless Playwright then extract | Unknown structure → Playwright with bounded DOM/ARIA selector discovery
 
 AUTOMATE?
