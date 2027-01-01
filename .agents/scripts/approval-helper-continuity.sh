@@ -19,6 +19,8 @@ _APPROVAL_OBSERVABILITY_LABEL="fix-the-fixer"
 _APPROVAL_PERMISSION_HOLD_LABEL="needs-maintainer-permissions"
 # GH#37993: long-lived non-task marker; add-only after signing.
 _APPROVAL_PERSISTENT_LABEL="persistent"
+# GH#43961: dispatch hold toggled by Pulse's large-file simplification gate.
+_APPROVAL_SIMPLIFICATION_LABEL="needs-simplification"
 # GH#38279: provenance labels written by trusted claim and feedback-redispatch
 # transitions (_transition_issue_for_redispatch). They record who routed work
 # and never widen the approved title/body, which keep authenticated-edit checks.
@@ -163,7 +165,7 @@ _approval_continuity_label_replay_matches() {
 # rules; their legitimate pre-anchor transitions are not necessarily visible.
 _approval_continuity_reconciled_labels_match() {
 	local signed="$1" snapshot="$2" rows="$3" label=""
-	for label in auto-dispatch needs-maintainer-permissions needs-maintainer-review "$_APPROVAL_PERSISTENT_LABEL" \
+	for label in auto-dispatch needs-maintainer-permissions needs-maintainer-review "$_APPROVAL_PERSISTENT_LABEL" "$_APPROVAL_SIMPLIFICATION_LABEL" \
 		status:available status:queued status:claimed status:in-progress status:in-review status:done status:blocked needs-dependency; do
 		_approval_continuity_label_replay_matches "$signed" "$snapshot" "$rows" "$label" || return 1
 	done
@@ -190,16 +192,21 @@ _approval_continuity_lifecycle_change_allowed() {
 	# GH#41394: needs-dependency is the companion of status:blocked, set and
 	# cleared by the framework's dependency pass (and by approval's own
 	# status:available handoff). It only gates dispatch; it never widens scope.
+	# GH#43961 #aidevops:trust-boundary: needs-simplification is a dispatch hold
+	# set and cleared by Pulse's large-file simplification gate. It never widens
+	# approved scope and still requires write-authorized actor verification and
+	# full timeline replay reconciliation (never exempted for Actions bot).
 	# no-auto-dispatch stays outside this allowlist: its interchange with
 	# auto-dispatch is written by a bot actor that continuity does not authorize.
 	jq -e --argjson signed "$signed_lifecycle" --argjson self_hosting "$self_hosting" \
 		--arg observability "$_APPROVAL_OBSERVABILITY_LABEL" \
 		--arg persistent "$_APPROVAL_PERSISTENT_LABEL" \
+		--arg simplification "$_APPROVAL_SIMPLIFICATION_LABEL" \
 		--argjson provenance "$_APPROVAL_PROVENANCE_LABELS_JSON" \
 		--argjson tiers '["tier:simple","tier:standard","tier:thinking"]' '
 		def tier_label: . as $label | $tiers | index($label) != null;
 		def provenance_label: . as $label | $provenance | index($label) != null;
-		def allowed_label: . == "needs-maintainer-review" or . == "needs-maintainer-permissions" or . == "auto-dispatch" or . == "status:available" or . == "status:queued" or . == "status:claimed" or . == "status:in-progress" or . == "status:in-review" or . == "status:done" or . == "status:blocked" or . == "needs-dependency" or . == $observability or tier_label or provenance_label;
+		def allowed_label: . == "needs-maintainer-review" or . == "needs-maintainer-permissions" or . == "auto-dispatch" or . == "status:available" or . == "status:queued" or . == "status:claimed" or . == "status:in-progress" or . == "status:in-review" or . == "status:done" or . == "status:blocked" or . == "needs-dependency" or . == $observability or . == $simplification or tier_label or provenance_label;
 		def allowed_added_label: allowed_label or . == $persistent;
 		.lifecycle as $current |
 		($current.labels | map(.name)) as $current_labels |
@@ -651,7 +658,7 @@ _approval_verify_locked_issue_continuity() {
 		renamed:title) [[ "$title_changed" -eq 1 ]] || return 1 ;;
 		labeled:"$_APPROVAL_OBSERVABILITY_LABEL" | unlabeled:"$_APPROVAL_OBSERVABILITY_LABEL") ;;
 		labeled:"$_APPROVAL_PERSISTENT_LABEL") ;; # GH#37993: add-only; unlabeled stays stale
-		assigned:* | unassigned:* | labeled:needs-maintainer-review | unlabeled:needs-maintainer-review | labeled:needs-maintainer-permissions | unlabeled:needs-maintainer-permissions | labeled:auto-dispatch | unlabeled:auto-dispatch | labeled:status:available | unlabeled:status:available | labeled:status:queued | unlabeled:status:queued | labeled:status:claimed | unlabeled:status:claimed | labeled:status:in-progress | unlabeled:status:in-progress | labeled:status:in-review | unlabeled:status:in-review | labeled:status:done | unlabeled:status:done | labeled:status:blocked | unlabeled:status:blocked | labeled:needs-dependency | unlabeled:needs-dependency | labeled:tier:simple | unlabeled:tier:simple | labeled:tier:standard | unlabeled:tier:standard | labeled:tier:thinking | unlabeled:tier:thinking) ;;
+		assigned:* | unassigned:* | labeled:needs-maintainer-review | unlabeled:needs-maintainer-review | labeled:needs-maintainer-permissions | unlabeled:needs-maintainer-permissions | labeled:auto-dispatch | unlabeled:auto-dispatch | labeled:status:available | unlabeled:status:available | labeled:status:queued | unlabeled:status:queued | labeled:status:claimed | unlabeled:status:claimed | labeled:status:in-progress | unlabeled:status:in-progress | labeled:status:in-review | unlabeled:status:in-review | labeled:status:done | unlabeled:status:done | labeled:status:blocked | unlabeled:status:blocked | labeled:needs-dependency | unlabeled:needs-dependency | labeled:"$_APPROVAL_SIMPLIFICATION_LABEL" | unlabeled:"$_APPROVAL_SIMPLIFICATION_LABEL" | labeled:tier:simple | unlabeled:tier:simple | labeled:tier:standard | unlabeled:tier:standard | labeled:tier:thinking | unlabeled:tier:thinking) ;;
 		# GH#38279: provenance toggles; the actor authorization below still applies.
 		labeled:* | unlabeled:*) _approval_continuity_is_provenance_label "$subject" || return 1 ;;
 		*) return 1 ;;

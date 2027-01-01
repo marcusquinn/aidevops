@@ -1581,6 +1581,56 @@ test_locked_issue_continuity_label_transitions() {
 	return 0
 }
 
+# GH#43961: Pulse's large-file gate toggles needs-simplification on locked
+# approved issues. Authorized add/remove/round-trip preserve approval, while
+# omitted timeline events, unlisted companion labels, contributors, and
+# github-actions[bot] remain fail-closed.
+test_locked_issue_simplification_hold_continuity() {
+	local hold_label="needs-simplification"
+	local issue_file="${FIXTURES}/issue-41.json"
+	local tmp_file="${FIXTURES}/issue.tmp"
+
+	write_locked_issue_fixture true available
+	jq --arg lbl "$hold_label" '.labels += [{id:15,node_id:"L_15",name:$lbl}]' "$issue_file" >"$tmp_file" && mv "$tmp_file" "$issue_file"
+	append_issue_timeline_event "{\"id\":460,\"node_id\":\"EV_460\",\"event\":\"labeled\",\"created_at\":\"2026-01-01T00:06:00Z\",\"actor\":{\"id\":1,\"login\":\"maintainer\",\"type\":\"User\"},\"label\":{\"name\":\"${hold_label}\"}}"
+	assert_verify "authorized needs-simplification add preserves locked issue approval" issue 41 VERIFIED 0
+
+	# Exact GH#43957 lifecycle: signed clean -> labeled -> unlabeled -> back to original labels.
+	write_locked_issue_fixture true available
+	append_issue_timeline_event "{\"id\":461,\"node_id\":\"EV_461\",\"event\":\"labeled\",\"created_at\":\"2026-01-01T00:06:00Z\",\"actor\":{\"id\":1,\"login\":\"maintainer\",\"type\":\"User\"},\"label\":{\"name\":\"${hold_label}\"}}"
+	append_issue_timeline_event "{\"id\":462,\"node_id\":\"EV_462\",\"event\":\"unlabeled\",\"created_at\":\"2026-01-01T00:06:05Z\",\"actor\":{\"id\":1,\"login\":\"maintainer\",\"type\":\"User\"},\"label\":{\"name\":\"${hold_label}\"}}"
+	assert_verify "authorized needs-simplification add-then-remove round trip preserves approval" issue 41 VERIFIED 0
+
+	write_locked_issue_fixture true available "$hold_label"
+	jq --arg lbl "$hold_label" '.labels |= map(select(.name != $lbl))' "$issue_file" >"$tmp_file" && mv "$tmp_file" "$issue_file"
+	append_issue_timeline_event "{\"id\":463,\"node_id\":\"EV_463\",\"event\":\"unlabeled\",\"created_at\":\"2026-01-01T00:06:00Z\",\"actor\":{\"id\":1,\"login\":\"maintainer\",\"type\":\"User\"},\"label\":{\"name\":\"${hold_label}\"}}"
+	assert_verify "authorized needs-simplification removal preserves locked issue approval" issue 41 VERIFIED 0
+
+	# Omitted timeline toggle must fail replay reconciliation.
+	write_locked_issue_fixture true available
+	jq --arg lbl "$hold_label" '.labels += [{id:15,node_id:"L_15",name:$lbl}]' "$issue_file" >"$tmp_file" && mv "$tmp_file" "$issue_file"
+	append_issue_timeline_event '{"id":464,"node_id":"EV_464","event":"labeled","created_at":"2026-01-01T00:06:00Z","actor":{"id":1,"login":"maintainer","type":"User"},"label":{"name":"auto-dispatch"}}'
+	append_issue_timeline_event '{"id":465,"node_id":"EV_465","event":"unlabeled","created_at":"2026-01-01T00:06:01Z","actor":{"id":1,"login":"maintainer","type":"User"},"label":{"name":"auto-dispatch"}}'
+	assert_verify "needs-simplification without matching timeline event stales approval" issue 41 STALE_APPROVAL 4
+
+	write_locked_issue_fixture true available
+	jq --arg lbl "$hold_label" '.labels += [{id:15,node_id:"L_15",name:$lbl},{id:16,node_id:"L_16",name:"security"}]' "$issue_file" >"$tmp_file" && mv "$tmp_file" "$issue_file"
+	append_issue_timeline_event "{\"id\":466,\"node_id\":\"EV_466\",\"event\":\"labeled\",\"created_at\":\"2026-01-01T00:06:00Z\",\"actor\":{\"id\":1,\"login\":\"maintainer\",\"type\":\"User\"},\"label\":{\"name\":\"${hold_label}\"}}"
+	append_issue_timeline_event '{"id":467,"node_id":"EV_467","event":"labeled","created_at":"2026-01-01T00:06:01Z","actor":{"id":1,"login":"maintainer","type":"User"},"label":{"name":"security"}}'
+	assert_verify "unlisted label beside needs-simplification still stales approval" issue 41 STALE_APPROVAL 4
+
+	write_locked_issue_fixture true available
+	jq --arg lbl "$hold_label" '.labels += [{id:15,node_id:"L_15",name:$lbl}]' "$issue_file" >"$tmp_file" && mv "$tmp_file" "$issue_file"
+	append_issue_timeline_event "{\"id\":468,\"node_id\":\"EV_468\",\"event\":\"labeled\",\"created_at\":\"2026-01-01T00:06:00Z\",\"actor\":{\"id\":2,\"login\":\"contributor\",\"type\":\"User\"},\"label\":{\"name\":\"${hold_label}\"}}"
+	assert_verify "unauthorized needs-simplification actor still stales approval" issue 41 STALE_APPROVAL 4
+
+	write_locked_issue_fixture true available "$hold_label"
+	jq --arg lbl "$hold_label" '.labels |= map(select(.name != $lbl))' "$issue_file" >"$tmp_file" && mv "$tmp_file" "$issue_file"
+	append_issue_timeline_event "{\"id\":469,\"node_id\":\"EV_469\",\"event\":\"unlabeled\",\"created_at\":\"2026-01-01T00:06:00Z\",\"actor\":{\"id\":41898282,\"login\":\"github-actions[bot]\",\"type\":\"Bot\"},\"label\":{\"name\":\"${hold_label}\"}}"
+	assert_verify "Actions bot removal of needs-simplification still stales approval" issue 41 STALE_APPROVAL 4
+	return 0
+}
+
 verify_issue_reason() {
 	local number="$1"
 	HOME="$TEST_HOME" PATH="${TEST_ROOT}/bin:$PATH" FIXTURES="$FIXTURES" \
@@ -1788,6 +1838,7 @@ lane_locked_holds() {
 	test_locked_issue_provenance_label_continuity
 	test_locked_issue_label_replay
 	test_signed_tier_self_hosting_continuity
+	test_locked_issue_simplification_hold_continuity
 	return 0
 }
 
