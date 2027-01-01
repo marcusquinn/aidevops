@@ -37,9 +37,9 @@ retention, and support when accessed through a gateway.
    they require its official SDK, support, billing, or provider-only feature.
 3. **Specialized outcome**: route avatar/presenter work to HeyGen, portrait
    enhancement to Enhancor, and code-composed editing to Remotion.
-4. **Gateway workflow**: choose among VideoRouter, Kie.ai, MuAPI, WaveSpeed and
-   Runpod Public Endpoints based on the control surface below, then verify the
-   exact model schema and live price.
+4. **Gateway workflow**: compare VideoRouter, VidLab, Kie.ai, MuAPI, WaveSpeed
+   and Runpod Public Endpoints using the matrix below, then verify the exact
+   model schema and live price.
 5. **Own weights or volume**: when a custom LoRA/checkpoint/ComfyUI graph is
    required, or open-weight volume beats per-output pricing, rent GPUs on
    Runpod Serverless/Pods (`video-runpod.md`) and size them with the cost method
@@ -52,6 +52,7 @@ retention, and support when accessed through a gateway.
 | Route | Prefer when | Primary strengths | Main trade-off |
 |-------|-------------|-------------------|----------------|
 | **VideoRouter** (`video-videorouter.md`) | The same model is sold by several hosts and lowest live price plus failover matters | Cheapest-host routing across Fal, WaveSpeed, Atlas Cloud, Replicate, Novita, Kie.ai and others; 900+ models; real-time world/avatar sessions | Flat 2.5% fee on top; video/image need an explicit model id; routed host retention varies |
+| **VidLab** (`video-vidlab.md`) | Comparing price and expected turnaround for a specific image, video or audio request | Free no-key estimates; authenticated quotes include a reservation and may estimate completion time | Fallback can raise the charge. Compare the maximum, verify upstream sourcing and retention before use, and do not treat estimated speed as measured |
 | **NanoGPT** (`media-generation-providers.md` "NanoGPT images") | An operator-authorised NanoGPT key should generate stills, with live per-size prices across many image models | One key; `image-models?detailed=true` discovery; OpenAI-style `images/generations`; per-request `cost` in the response | Response is inline base64 or an expiring URL; no tool route in `gpt_image_generate`; images only here (audio: `tools/voice/cloud-tts-apis.md`) |
 | **Runpod** (`video-runpod.md`) | Hosted per-output models with no deployment, or your own weights/ComfyUI graph on rented GPUs | Public Endpoints (no charge for failed generations), Serverless scale-to-zero BYO, Pods for interactive work | BYO needs setup, benchmarking and the billable deployment contract in `tools/infrastructure/cloud-gpu.md` |
 | **Kie.ai** (`video-kie.md`) | One generic Market task contract should cover changing image, video, and audio models | JSON pass-through, unified status, uploads, credits, callback HMAC | Model inputs remain provider-specific; gateway stability and retention require defensive handling |

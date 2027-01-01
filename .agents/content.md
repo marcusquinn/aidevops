@@ -23,6 +23,7 @@ subagents:
   - video-higgsfield
   - video-kie
   - video-runway
+  - video-vidlab
   - video-videorouter
   - video-runpod
   - video-wavespeed
@@ -115,6 +116,7 @@ Humanise only final textual product copy: scripts, captions, articles, customer 
 ## Model Routing (production tasks)
 
 - **Provider selection**: `media-generation-providers.md` is the canonical route for direct APIs, gateways, local generation, avatars, and enhancement
+- **VidLab**: `video-vidlab.md` for no-key media estimates and authorised quotes covering fallback costs and expected completion time
 - **Image**: Nanobanana Pro (JSON), Midjourney (objects/environments), Freepik (characters), Seedream 4 (4K refinement)
 - **Video**: Sora 2 Pro (UGC/<10k production value), Veo 3.1 (cinematic/>100k production value)
 - **Voice**: CapCut AI cleanup -> ElevenLabs transformation (NEVER direct from AI output)
