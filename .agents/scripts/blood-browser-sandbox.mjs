@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2027 Marcus Quinn
 
-// Docker sandbox for blood-browser-helper.mjs: the pinned image, the hardening
-// every run must carry, and a final-argv check that fails closed.
 import { spawnSync } from "node:child_process";
-import { fail } from "./blood-browser-policy.mjs";
+import { fail } from "./blood-browser-validation.mjs";
 
 // Multi-arch index digest for ghcr.io/context-dot-dev/blood-browser:0.1.14.
 export const image = "ghcr.io/context-dot-dev/blood-browser@sha256:12343a44e5bd7d149901e3797134084972164f31de98d83e900031ed81216e79";
@@ -19,16 +17,10 @@ const sandboxEnv = ["BLOOD_BROWSER_NO_UPDATE_NOTIFIER=1", "BLOOD_JS_JIT=0"];
 // Docker client settings only: they reach the docker CLI, never the container.
 const dockerClientVars = ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG",
   "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "XDG_RUNTIME_DIR"];
-const containerName = /^aidevops-blood-[0-9a-f]{12}$/;
 
 export function dockerRunArgs(bloodArgs, { jit = false, name } = {}) {
   const env = sandboxEnv.filter((entry) => !(jit && entry.startsWith("BLOOD_JS_JIT=")));
   return ["run", ...sandboxFlags, "--name", name, ...env.flatMap((entry) => ["--env", entry]), image, ...bloodArgs];
-}
-
-function allowedExtra(key, value = "") {
-  if (key === "--name") return containerName.test(value);
-  return key === "--env" && sandboxEnv.includes(value);
 }
 
 // Fail closed if the docker argv ever loses hardening or gains host access.
@@ -36,10 +28,15 @@ export function assertHardened(argv) {
   const at = argv.indexOf(image);
   if (argv[0] !== "run" || at < 0) fail("Sandbox must run the pinned image.");
   const options = argv.slice(1, at);
-  if (sandboxFlags.some((entry, index) => options[index] !== entry)) fail("Sandbox hardening flags are missing or reordered.");
+  for (let index = 0; index < sandboxFlags.length; index++) {
+    if (options[index] !== sandboxFlags[index]) fail("Sandbox hardening flags are missing or reordered.");
+  }
   const extra = options.slice(sandboxFlags.length);
   for (let index = 0; index < extra.length; index += 2) {
-    if (!allowedExtra(extra[index], extra[index + 1])) fail("Sandbox arguments may only add a generated name and allowlisted environment.");
+    const [key, value] = [extra[index], extra[index + 1]];
+    const ok = (key === "--name" && /^aidevops-blood-[0-9a-f]{12}$/.test(value ?? ""))
+      || (key === "--env" && sandboxEnv.includes(value));
+    if (!ok) fail("Sandbox arguments may only add a generated name and allowlisted environment.");
   }
   return true;
 }

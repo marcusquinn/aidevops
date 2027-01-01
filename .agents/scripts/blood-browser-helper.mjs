@@ -10,7 +10,13 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
+import { fail } from "./blood-browser-validation.mjs";
+import {
+  blocks, buildPageRequest, hostPlatform, MAX_JOBS, MAX_URLS, PAGE_TIMEOUT_MS, pageCommands, parseUtility, waitUntil,
+} from "./blood-browser-request.mjs";
+import { assertHardened, docker, dockerClientEnv, dockerRunArgs, image } from "./blood-browser-sandbox.mjs";
 import { isDirectEntrypoint } from "./entrypoint-guard.mjs";
 import { fail, hostPlatform } from "./blood-browser-policy.mjs";
 import {
@@ -23,8 +29,18 @@ export { checkJit, pageUrl, safeOutputPath } from "./blood-browser-policy.mjs";
 export { buildPageRequest, launchConfig, pageCommands, parseUtility, version } from "./blood-browser-request.mjs";
 export { assertHardened, dockerRunArgs, image, sandboxFlags } from "./blood-browser-sandbox.mjs";
 
+export { pageUrl, safeOutputPath } from "./blood-browser-validation.mjs";
+export { checkJit } from "./blood-browser-request.mjs";
+export { buildPageRequest, pageCommands, parseUtility };
+export { sandboxFlags } from "./blood-browser-sandbox.mjs";
+export { assertHardened, dockerRunArgs, image };
+
+export const version = "0.1.14";
+const pkg = "@context-dot-dev/blood-browser";
+const root = join(homedir(), ".aidevops", "blood-browser", version);
 const launcher = join(root, "node_modules", pkg, "launcher.cjs");
 const supported = ["darwin-arm64", "linux-x64", "linux-arm64"];
+
 const magic = { png: [0x89, 0x50, 0x4e, 0x47], jpeg: [0xff, 0xd8, 0xff], pdf: [0x25, 0x50, 0x44, 0x46] };
 
 const help = `Usage: aidevops blood-browser [status|setup|smoke|doctor] [--sandbox docker]
@@ -66,19 +82,34 @@ args and env. Launch options: --disable-frame-rate-limit --settle-ms 0..30000
 --jit enables native JavaScript JIT (Linux x86-64) only with --sandbox docker
 or on a disposable CI host (CI=true); otherwise JIT stays off.`;
 
-function spawnOptions(timeout, binary) {
-  const options = { timeout, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"] };
-  return binary ? options : { ...options, encoding: "utf8" };
+// Playwright `chromium.launch({ executablePath, args, env })` starts its own
+// pipe-connected process with a throwaway profile. Never add DevTools ports,
+// user-data-dir or connectOverCDP to a shared listener.
+export function launchConfig(state, executablePath = binaryPath()) {
+  return {
+    executablePath,
+    args: state.flags,
+    env: { BLOOD_BROWSER_NO_UPDATE_NOTIFIER: "1", ...(state.jit ? {} : { BLOOD_JS_JIT: "0" }) },
+  };
 }
 
-function runHost(args, jit, options) {
-  // The launcher checks its platform package version.
-  const result = spawnSync(process.execPath, [launcher, ...args], { cwd: root, env: jobEnv(jit), ...options });
-  if (result.error) fail(`Browser job failed: ${result.error.code}`);
-  return result;
+function binaryPath() {
+  return join(root, "node_modules", `${pkg}-${hostPlatform}`, "bin", "blood-browser");
 }
 
-function runSandboxed(args, jit, options) {
+function runJob(args, { sandbox = null, jit = false, timeout = PAGE_TIMEOUT_MS + 5000, binary = false } = {}) {
+  const common = {
+    timeout, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"],
+    ...(binary ? {} : { encoding: "utf8" }),
+  };
+  if (!sandbox) {
+    // The launcher checks its platform package version. Do not inherit credentials,
+    // profile paths, proxy settings, Node preload flags or update preferences.
+    const env = { BLOOD_BROWSER_NO_UPDATE_NOTIFIER: "1", ...(jit ? {} : { BLOOD_JS_JIT: "0" }) };
+    const result = spawnSync(process.execPath, [launcher, ...args], { cwd: root, env, ...common });
+    if (result.error) fail(`Browser job failed: ${result.error.code}`);
+    return result;
+  }
   const name = `aidevops-blood-${randomBytes(6).toString("hex")}`;
   const argv = dockerRunArgs(args, { jit, name });
   assertHardened(argv);
@@ -197,10 +228,44 @@ function runUtility(command, args) {
   utilityHandlers[command]({ ...options, sandbox });
 }
 
+function writeResult(result) {
+  process.stdout.write(result.stdout);
+  if (result.status !== 0) process.exitCode = result.status ?? 1;
+}
+
+function runPage(command, args) {
+  const request = buildPageRequest(command, args);
+  ensureReady(request.sandbox);
+  const result = runJob(request.args, { ...request, binary: Boolean(request.output) });
+  if (request.output) return writeMedia(result, request.output);
+  return writeResult(result);
+}
+
+function printPath(options) {
+  const config = launchConfig(options);
+  if (!existsSync(config.executablePath)) fail("Pinned executable missing. Run: aidevops blood-browser setup");
+  return console.log(options.json ? JSON.stringify(config) : config.executablePath);
+}
+
+function runUtility(command, args) {
+  const options = parseUtility(command, args);
+  const sandbox = options.sandbox ?? null;
+  if (command === "setup") setup(sandbox);
+  ensureReady(sandbox);
+  if (command === "smoke") return smoke({ sandbox, jit: options.jit });
+  if (command === "doctor" || command === "reference") {
+    return writeResult(runJob([command], { sandbox }));
+  }
+  if (command === "path") return printPath(options);
+  const where = sandbox ? `Sandbox image ${image}` : `Blood Browser ${version}`;
+  return console.log(`${where} ready. Check: aidevops blood-browser smoke${sandbox ? " --sandbox docker" : ""}`);
+}
+
 function main([command = "status", ...args]) {
   if (["help", "--help", "-h"].includes(command)) return console.log(help);
   if (Number.parseInt(process.versions.node, 10) < 20) fail("Node.js 20+ required.");
-  return pageCommands.includes(command) ? runPage(command, args) : runUtility(command, args);
+  if (pageCommands.includes(command)) return runPage(command, args);
+  return runUtility(command, args);
 }
 
 if (isDirectEntrypoint(import.meta.url)) {
