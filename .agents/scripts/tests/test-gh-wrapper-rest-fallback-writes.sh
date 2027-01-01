@@ -8,8 +8,10 @@
 # counters and sandbox). Run the orchestrator, not this file.
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]] || ! declare -F gh >/dev/null; then
-	printf '%s\n' 'Run test-gh-wrapper-rest-fallback.sh to isolate GitHub writes.' >&2
-	exit 2
+	# Not a standalone suite: the orchestrator runs this module, so a direct
+	# run (e.g. the shell-suite health sweep) is a skip, not a regression.
+	printf '%s\n' 'SKIP: module sourced by test-gh-wrapper-rest-fallback.sh; run that orchestrator to exercise GitHub writes.' >&2
+	exit 0
 fi
 
 # =============================================================================
