@@ -428,6 +428,23 @@ service_interruption_continue_candidate() {
 	local activity_detected="$3"
 	local session_id="$4"
 	: "${5:-}"
+	local output_file="${6:-}"
+
+	# GH#43943: structured provider.auth / 401 rejections (e.g. invalid x-api-key)
+	# and startup auth failures without substantive model output (step_start alone
+	# is not mid-session work) must fail fast to auth_error / pool recovery /
+	# provider rotation rather than looping in service_interruption_continue.
+	if [[ "$failure_reason" == "auth_error" ]]; then
+		case "${_failure_classification_pattern:-}" in
+		"structured_provider_event|auth" | "structured_api_error|401" | "structured_agy_error|auth" | "trusted_auth_error|401|invalid_api_key")
+			return 1
+			;;
+		esac
+		if [[ -n "$output_file" && -f "$output_file" ]] &&
+			[[ "$(output_has_activity "$output_file" "substantive")" != "1" ]]; then
+			return 1
+		fi
+	fi
 
 	# GH#41341: reuse the bounded same-session interruption path, not provider
 	# backoff or an unbounded retry of every local DB/configuration failure.
@@ -521,11 +538,15 @@ PY
 
 output_has_activity() {
 	local file_path="$1"
-	python3 - "$file_path" <<'PY'
+	local mode="${2:-all}"
+	python3 - "$file_path" "$mode" <<'PY'
 import json
 import sys
 from pathlib import Path
 
+substantive_only = sys.argv[2] == "substantive"
+substantive_types = {"text", "tool", "tool-invocation", "tool-result", "reasoning"}
+target_types = substantive_types if substantive_only else (substantive_types | {"step_start", "step_finish"})
 activity = False
 for line in Path(sys.argv[1]).read_text(errors="ignore").splitlines():
     line = line.strip()
@@ -536,9 +557,11 @@ for line in Path(sys.argv[1]).read_text(errors="ignore").splitlines():
     except Exception:
         continue
     event_type = obj.get("type", "")
-    if event_type in {"text", "tool", "tool-invocation", "tool-result", "step_start", "step_finish", "reasoning"}:
+    if event_type in target_types:
         activity = True
         break
+    if substantive_only:
+        continue
     # Antigravity (agy) --output-format stream-json / json activity signals
     agy_event = obj.get("event", "")
     step_key = "step" "_update"
@@ -872,6 +895,30 @@ _headless_provider_env_allowed() {
 	return 1
 }
 
+# GH#43943: V1 OAuth pool exports raw access tokens into *_API_KEY alongside
+# AIDEVOPS_*_API_KEY_SOURCE=oauth-pool. Strip those parent-session tokens
+# across worker/canary/sandbox boundaries while preserving explicit static keys.
+_headless_env_is_oauth_pool_var() {
+	local name="$1"
+	local pool_source="oauth-pool"
+	local pool_marker="aidevops-oauth-pool"
+	case "$name" in
+	ANTHROPIC_API_KEY | AIDEVOPS_ANTHROPIC_API_KEY_SOURCE)
+		[[ "${AIDEVOPS_ANTHROPIC_API_KEY_SOURCE:-}" == "$pool_source" || "${ANTHROPIC_API_KEY:-}" == "$pool_marker" ]]
+		return $?
+		;;
+	OPENAI_API_KEY | AIDEVOPS_OPENAI_API_KEY_SOURCE)
+		[[ "${AIDEVOPS_OPENAI_API_KEY_SOURCE:-}" == "$pool_source" || "${OPENAI_API_KEY:-}" == "$pool_marker" ]]
+		return $?
+		;;
+	XAI_API_KEY | AIDEVOPS_XAI_API_KEY_SOURCE)
+		[[ "${AIDEVOPS_XAI_API_KEY_SOURCE:-}" == "$pool_source" || "${XAI_API_KEY:-}" == "$pool_marker" ]]
+		return $?
+		;;
+	esac
+	return 1
+}
+
 # Public triage receives only the selected provider's minimal authentication
 # variables. Provider-prefixed endpoint, proxy, organization, and administrative
 # controls must not cross this untrusted-content boundary.
@@ -879,6 +926,9 @@ _headless_triage_provider_env_allowed() {
 	local provider="$1"
 	local name="$2"
 
+	if _headless_env_is_oauth_pool_var "$name"; then
+		return 1
+	fi
 	case "${provider}:${name}" in
 	openai:OPENAI_API_KEY) return 0 ;;
 	anthropic:ANTHROPIC_API_KEY | anthropic:CLAUDE_CODE_OAUTH_TOKEN) return 0 ;;
@@ -919,14 +969,24 @@ copy_scoped_opencode_auth() {
 }
 
 run_without_opencode_session_env() {
-	env -u AIDEVOPS_OPENCODE_SESSION_ID \
-		-u OPENCODE_SESSION_ID \
-		-u OPENCODE_PID \
-		-u OPENCODE_RUN_ID \
-		-u OPENCODE_PROCESS_ROLE \
-		-u OPENCODE \
-		-u OPENCODE_SERVER_PASSWORD \
-		"$@"
+	local -a unset_args=(
+		-u AIDEVOPS_OPENCODE_SESSION_ID
+		-u OPENCODE_SESSION_ID
+		-u OPENCODE_PID
+		-u OPENCODE_RUN_ID
+		-u OPENCODE_PROCESS_ROLE
+		-u OPENCODE
+		-u OPENCODE_SERVER_PASSWORD
+	)
+	local _p="" _key_var="" _src_var=""
+	for _p in ANTHROPIC OPENAI XAI; do
+		_key_var="${_p}_API_KEY"
+		_src_var="AIDEVOPS_${_p}_API_KEY_SOURCE"
+		if _headless_env_is_oauth_pool_var "$_key_var"; then
+			unset_args+=(-u "$_key_var" -u "$_src_var")
+		fi
+	done
+	env "${unset_args[@]}" "$@"
 	return $?
 }
 
@@ -1177,6 +1237,9 @@ _headless_configure_worker_tool_concurrency() {
 _headless_trusted_sandbox_env_allowed() {
 	local name="$1"
 	local provider="${2:-}"
+	if _headless_env_is_oauth_pool_var "$name"; then
+		return 1
+	fi
 	case "$name" in
 	# Session-bound OpenCode env makes isolated canary/worker runs attach to
 	# the parent TUI session and fail with "Session not found" (GH#23065).

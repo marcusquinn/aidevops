@@ -375,6 +375,59 @@ FIXTURE
 	return 0
 }
 
+test_launch_worker_strips_inherited_oauth_pool_keys() {
+	local root="" result=0
+	root=$(mktemp -d)
+	mkdir -p "$root/home" "$root/wt" "$root/logs"
+	cat >"$root/runtime" <<'FIXTURE'
+#!/usr/bin/env bash
+if [[ "${AIDEVOPS_GIT_AUTH_PREFLIGHT_ONLY:-0}" == "1" ]]; then
+	exit 0
+fi
+printf 'ANT=%s\nANT_SRC=%s\nOAI=%s\nOAI_SRC=%s\nXAI=%s\nXAI_SRC=%s\n' \
+	"${ANTHROPIC_API_KEY:-<unset>}" "${AIDEVOPS_ANTHROPIC_API_KEY_SOURCE:-<unset>}" \
+	"${OPENAI_API_KEY:-<unset>}" "${AIDEVOPS_OPENAI_API_KEY_SOURCE:-<unset>}" \
+	"${XAI_API_KEY:-<unset>}" "${AIDEVOPS_XAI_API_KEY_SOURCE:-<unset>}" >"${CAPTURE_ENV_FILE}"
+exit 0
+FIXTURE
+	chmod 700 "$root/runtime"
+	(
+		export HOME="$root/home"
+		_DSI_HEADLESS="$root/runtime"
+		_DSI_LOG_DIR="$root/logs"
+		_DSI_GIT_AUTH_TOKEN_FILE=""
+		_DSI_MANAGED_WORKTREE=0
+		# 1. Pool-injected V1 keys are stripped; explicit static keys survive.
+		export ANTHROPIC_API_KEY="v1-anthropic-oauth-fixture"
+		export AIDEVOPS_ANTHROPIC_API_KEY_SOURCE="oauth-pool"
+		export OPENAI_API_KEY="v1-openai-oauth-fixture"
+		export AIDEVOPS_OPENAI_API_KEY_SOURCE="oauth-pool"
+		export XAI_API_KEY="explicit-static-xai-fixture"
+		unset AIDEVOPS_XAI_API_KEY_SOURCE
+		export CAPTURE_ENV_FILE="$root/pool-stripped.env"
+		pid=$(_dsi_launch_worker "manual-cli-43943-1" "$root/wt" title prompt standard "" Build+ "$root/launch1.log" 43943 owner/repo me) || exit 1
+		[[ "$pid" =~ ^[0-9]+$ ]] || exit 1
+		for ((i = 0; i < 40; i++)); do [[ -f "$CAPTURE_ENV_FILE" ]] && break; sleep 0.05; done
+		grep -Fxq 'ANT=<unset>' "$CAPTURE_ENV_FILE" || exit 1
+		grep -Fxq 'ANT_SRC=<unset>' "$CAPTURE_ENV_FILE" || exit 1
+		grep -Fxq 'OAI=<unset>' "$CAPTURE_ENV_FILE" || exit 1
+		grep -Fxq 'OAI_SRC=<unset>' "$CAPTURE_ENV_FILE" || exit 1
+		grep -Fxq 'XAI=explicit-static-xai-fixture' "$CAPTURE_ENV_FILE" || exit 1
+		grep -Fxq 'XAI_SRC=<unset>' "$CAPTURE_ENV_FILE" || exit 1
+		# 2. Explicit static ANTHROPIC_API_KEY without oauth-pool source is preserved.
+		export ANTHROPIC_API_KEY="explicit-static-anthropic-fixture"
+		unset AIDEVOPS_ANTHROPIC_API_KEY_SOURCE OPENAI_API_KEY AIDEVOPS_OPENAI_API_KEY_SOURCE
+		export CAPTURE_ENV_FILE="$root/static-preserved.env"
+		pid=$(_dsi_launch_worker "manual-cli-43943-2" "$root/wt" title prompt standard "" Build+ "$root/launch2.log" 43943 owner/repo me) || exit 1
+		[[ "$pid" =~ ^[0-9]+$ ]] || exit 1
+		for ((i = 0; i < 40; i++)); do [[ -f "$CAPTURE_ENV_FILE" ]] && break; sleep 0.05; done
+		grep -Fxq 'ANT=explicit-static-anthropic-fixture' "$CAPTURE_ENV_FILE" || exit 1
+	) || result=1
+	rm -rf "$root"
+	print_result "worker launch strips inherited oauth-pool provider keys while preserving static keys (GH#43943)" "$result"
+	return 0
+}
+
 test_launch_worker_forwards_bounded_git_auth() {
 	# shellcheck source=./test-headless-runtime-contract-tests.sh
 	source "${BASH_SOURCE[0]%/*}/test-headless-runtime-contract-tests.sh"
@@ -1223,6 +1276,7 @@ _run_tests() {
 	test_launch_worker_forwards_repo_contract
 	test_launch_worker_forwards_github_login
 	test_launch_worker_forwards_auto_merge_policy
+	test_launch_worker_strips_inherited_oauth_pool_keys
 	test_launch_worker_forwards_bounded_git_auth
 	test_delegated_token_create_validate_and_slow_detach_contract
 	test_askpass_rejects_changed_origin

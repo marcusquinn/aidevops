@@ -844,10 +844,20 @@ _dsi_launch_worker() {
 	local repo_slug="${10:-}"
 	local self_login="${11:-}"
 
-	# Manual dispatch may inherit interactive/non-headless markers. The worker
-	# must carry its own role so the exact wrapper ownership proof is accepted.
+	# Manual dispatch may inherit interactive/non-headless markers and V1
+	# OAuth-pool tokens (GH#43943). Strip pool-injected provider keys so V2
+	# workers activate their own pool seats while preserving explicit static keys.
+	local -a env_unsets=(-u AIDEVOPS_ATTEMPT_STARTED_AT)
+	local _p="" _key_var="" _src_var=""
+	for _p in ANTHROPIC OPENAI XAI; do
+		_key_var="${_p}_API_KEY"
+		_src_var="AIDEVOPS_${_p}_API_KEY_SOURCE"
+		if [[ "${!_src_var:-}" == "oauth-pool" || "${!_key_var:-}" == "aidevops-oauth-pool" ]]; then
+			env_unsets+=(-u "$_key_var" -u "$_src_var")
+		fi
+	done
 	local -a cmd=(
-		env -u AIDEVOPS_ATTEMPT_STARTED_AT
+		env "${env_unsets[@]}"
 		HEADLESS=1
 		FULL_LOOP_HEADLESS=true
 		AIDEVOPS_SESSION_ORIGIN=worker

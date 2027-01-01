@@ -269,6 +269,19 @@ provider_static_auth_available xai || rc=$?
 assert_equals "1" "$rc" "pool-injected XAI_API_KEY is not treated as static auth" || true
 unset XAI_API_KEY AIDEVOPS_XAI_API_KEY_SOURCE
 
+# GH#43943: get_auth_signature for openai ignores pool-injected OPENAI_API_KEY.
+unset OPENAI_API_KEY AIDEVOPS_OPENAI_API_KEY_SOURCE
+sig_no_key="$(get_auth_signature openai)"
+sig_pool_key="$(OPENAI_API_KEY='v1-openai-oauth-fixture' AIDEVOPS_OPENAI_API_KEY_SOURCE='oauth-pool' get_auth_signature openai)"
+sig_static_key="$(OPENAI_API_KEY='explicit-static-openai' get_auth_signature openai)"
+assert_equals "$sig_no_key" "$sig_pool_key" "get_auth_signature openai ignores pool-injected OPENAI_API_KEY" || true
+if [[ "$sig_static_key" != "$sig_no_key" ]]; then
+	printf 'PASS: get_auth_signature openai distinguishes explicit static OPENAI_API_KEY\n'
+else
+	printf 'FAIL: get_auth_signature openai should change for explicit static OPENAI_API_KEY\n' >&2
+	failures=$((failures + 1))
+fi
+
 if [[ "$failures" -ne 0 ]]; then
 	printf '\n%d OAuth pool gate regression test(s) failed\n' "$failures" >&2
 	exit 1

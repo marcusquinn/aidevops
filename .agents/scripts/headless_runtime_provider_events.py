@@ -72,12 +72,13 @@ TRUSTED_PLAINTEXT_PATTERNS = (
         re.I,
     ),
     re.compile(
-        r"^timestamp=.*\blevel=error\b.*(?:\bproviderid=|\bprovider\.quota\b|\bai\.error\.quotaexceeded\b)",
+        r"^timestamp=.*\blevel=error\b.*(?:\bproviderid=|\bprovider\.(?:quota|auth)\b|\bai\.error\.quotaexceeded\b)",
         re.I,
     ),
     re.compile(r"^forbidden: request was blocked by a gateway or proxy\.?", re.I),
     _MODEL_NOT_FOUND_LINE_RE,
     re.compile(r"^(?:error:\s*)?providermodelnotfounderror(?::|\s|$)", re.I),
+    re.compile(r"^(?:error:\s*)?provider\.auth(?::|\s|$)", re.I),
 )
 
 
@@ -244,3 +245,27 @@ def plaintext_model_unavailable(text):
     elif has_token and re.search(r"\b400\b", text):
         status = "400"
     return ("model_unavailable", "model_unavailable", status, "trusted_model_unavailable|gateway_404") if status else None
+
+
+_AUTH_REJECT_PLAIN_TOKENS = ("provider.auth", "invalid x-api-key")
+_AUTH_PLAIN_TOKENS = (
+    "unauthorized",
+    "invalid api key",
+    "authentication failed",
+    "token refresh failed",
+    "invalid_grant",
+    "invalid refresh token",
+)
+
+
+def plaintext_auth_error(text):
+    """GH#43943: classify trusted plaintext auth rejections and token-refresh 401s."""
+    if any(token in text for token in _AUTH_REJECT_PLAIN_TOKENS):
+        return "auth_error", "auth_error", "401", "trusted_auth_error|401|invalid_api_key"
+    if (
+        re.search(r"\b401\b", text)
+        or any(token in text for token in _AUTH_PLAIN_TOKENS)
+        or ("auth" in text and "failed" in text)
+    ):
+        return "auth_error", "auth_error", "401", "trusted_auth_error|401|token_refresh|invalid_grant"
+    return None

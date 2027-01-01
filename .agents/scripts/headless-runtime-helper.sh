@@ -597,6 +597,10 @@ _derive_worker_failure_evidence_special() {
 		printf '%s\t%s' "runtime_input_request_cancelled" "grant_tool_permission_or_adjust_prompt"
 		return 0
 	fi
+	if [[ "$result_label" == "auth_error" ]]; then
+		printf '%s\t%s' "provider_auth_failed" "reauth_provider_or_switch_provider"
+		return 0
+	fi
 	return 1
 }
 

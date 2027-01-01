@@ -430,7 +430,65 @@ test_service_interruption_candidate_uses_separate_path() {
 		print_result "terminated tail classifies as signal termination" 1
 	fi
 
+	test_provider_auth_401_fails_fast_without_stall_retry
 	test_statement_interruption_uses_separate_path
+	return 0
+}
+
+test_provider_auth_401_fails_fast_without_stall_retry() {
+	# GH#43943: provider.auth 401 (invalid x-api-key) after step_start must fail
+	# fast as auth_error across exit 1, 143, 137, and 124 — never retried as
+	# signal_terminated_continue, signal_killed_continue, watchdog_stall_continue,
+	# or service_interruption_continue.
+	local auth_exit_code auth_file auth_rel status=0
+	for auth_exit_code in 1 143 137 124; do
+		clear_provider_backoff "anthropic"
+		auth_file="${TEST_ROOT}/provider-auth-401-exit-${auth_exit_code}.out"
+		printf '%s\n' \
+			'{"type":"step_start","sessionID":"ses_43943"}' \
+			'{"type":"error","error":{"name":"provider.auth","message":"invalid x-api-key"}}' \
+			>"$auth_file"
+		_run_result_label=""
+		_run_failure_reason=""
+		_run_provider_status=""
+		status=0
+		_handle_run_result "$auth_exit_code" "$auth_file" "worker" "anthropic" "issue-43943-${auth_exit_code}" "anthropic/claude-sonnet-5-5" || status=$?
+		auth_rel=$(_hrw_failed_run_release_reason)
+		if [[ "$status" -eq "$auth_exit_code" && "$_run_result_label" == "auth_error" &&
+			"$_run_failure_reason" == "auth_error" && "$_run_provider_status" == "401" &&
+			"$auth_rel" == "worker_failed" ]]; then
+			print_result "provider.auth 401 fails fast as auth_error on exit ${auth_exit_code} (GH#43943)" 0
+		else
+			print_result "provider.auth 401 fails fast as auth_error on exit ${auth_exit_code} (GH#43943)" 1 \
+				"status=$status label=${_run_result_label:-<empty>} reason=${_run_failure_reason:-<empty>} http=${_run_provider_status:-<empty>} rel=${auth_rel:-<empty>}"
+		fi
+	done
+
+	local logfmt_auth_file="${TEST_ROOT}/provider-auth-logfmt.out"
+	printf '%s\n' \
+		'{"type":"step_start","sessionID":"ses_43943_logfmt"}' \
+		'timestamp=2026-04-20T00:00:00Z level=error providerID=anthropic error="provider.auth: invalid x-api-key"' \
+		>"$logfmt_auth_file"
+	_run_result_label=""
+	_run_failure_reason=""
+	status=0
+	_handle_run_result 143 "$logfmt_auth_file" "worker" "anthropic" "issue-43943-logfmt" "anthropic/claude-sonnet-5-5" || status=$?
+	if [[ "$status" -eq 143 && "$_run_result_label" == "auth_error" && "$_run_failure_reason" == "auth_error" ]]; then
+		print_result "logfmt provider.auth invalid x-api-key fails fast as auth_error on SIGTERM (GH#43943)" 0
+	else
+		print_result "logfmt provider.auth invalid x-api-key fails fast as auth_error on SIGTERM (GH#43943)" 1 \
+			"status=$status label=${_run_result_label:-<empty>} reason=${_run_failure_reason:-<empty>}"
+	fi
+	clear_provider_backoff "anthropic"
+
+	local auth_evidence=""
+	auth_evidence=$(_derive_worker_failure_evidence "auth_error" "1" "1" "natural" "auth_error")
+	if [[ "$auth_evidence" == "$(printf 'provider_auth_failed\treauth_provider_or_switch_provider')" ]]; then
+		print_result "_derive_worker_failure_evidence maps auth_error to provider_auth_failed (GH#43943)" 0
+	else
+		print_result "_derive_worker_failure_evidence maps auth_error to provider_auth_failed (GH#43943)" 1 \
+			"got=${auth_evidence:-<empty>}"
+	fi
 	return 0
 }
 
@@ -659,11 +717,58 @@ test_opencode_session_env_wrapper_strips_session_vars_only() {
 
 	if [[ "$output" == "|||||||opencode|/tmp/opencode.db" ]]; then
 		print_result "OpenCode session env wrapper strips only session-bound vars" 0
-		return 0
+	else
+		print_result "OpenCode session env wrapper strips only session-bound vars" 1 \
+			"Expected session vars stripped and config env preserved, got: ${output}"
 	fi
 
-	print_result "OpenCode session env wrapper strips only session-bound vars" 1 \
-		"Expected session vars stripped and config env preserved, got: ${output}"
+	# GH#43943: strip V1 oauth-pool-injected provider keys while preserving explicit static keys.
+	local pool_env_out=""
+	pool_env_out=$(
+		ANTHROPIC_API_KEY="v1-oauth-token" \
+			AIDEVOPS_ANTHROPIC_API_KEY_SOURCE="oauth-pool" \
+			OPENAI_API_KEY="explicit-static-openai" \
+			AIDEVOPS_OPENAI_API_KEY_SOURCE="" \
+			XAI_API_KEY="aidevops-oauth-pool" \
+			AIDEVOPS_XAI_API_KEY_SOURCE="" \
+			run_without_opencode_session_env bash -c '
+			printf "%s|%s|%s|%s" \
+				"${ANTHROPIC_API_KEY:-}" "${AIDEVOPS_ANTHROPIC_API_KEY_SOURCE:-}" \
+				"${OPENAI_API_KEY:-}" "${XAI_API_KEY:-}"
+		'
+	)
+	if [[ "$pool_env_out" == "||explicit-static-openai|" ]]; then
+		print_result "run_without_opencode_session_env strips oauth-pool keys and preserves static keys (GH#43943)" 0
+	else
+		print_result "run_without_opencode_session_env strips oauth-pool keys and preserves static keys (GH#43943)" 1 \
+			"got: ${pool_env_out}"
+	fi
+
+	local pool_csv="" static_csv="" triage_pool_csv=""
+	pool_csv=$(
+		ANTHROPIC_API_KEY="v1-oauth-token" \
+			AIDEVOPS_ANTHROPIC_API_KEY_SOURCE="oauth-pool" \
+			build_sandbox_passthrough_csv "anthropic" "worker"
+	)
+	static_csv=$(
+		unset AIDEVOPS_ANTHROPIC_API_KEY_SOURCE
+		ANTHROPIC_API_KEY="explicit-static-anthropic" \
+			build_sandbox_passthrough_csv "anthropic" "worker"
+	)
+	triage_pool_csv=$(
+		ANTHROPIC_API_KEY="v1-oauth-token" \
+			AIDEVOPS_ANTHROPIC_API_KEY_SOURCE="oauth-pool" \
+			build_sandbox_passthrough_csv "anthropic" "triage" 0
+	)
+	if [[ ",${pool_csv}," != *",ANTHROPIC_API_KEY,"* &&
+		",${pool_csv}," != *",AIDEVOPS_ANTHROPIC_API_KEY_SOURCE,"* &&
+		",${triage_pool_csv}," != *",ANTHROPIC_API_KEY,"* &&
+		",${static_csv}," == *",ANTHROPIC_API_KEY,"* ]]; then
+		print_result "sandbox passthrough drops oauth-pool keys and keeps explicit static keys (GH#43943)" 0
+	else
+		print_result "sandbox passthrough drops oauth-pool keys and keeps explicit static keys (GH#43943)" 1 \
+			"pool=${pool_csv} triage=${triage_pool_csv} static=${static_csv}"
+	fi
 	return 0
 }
 

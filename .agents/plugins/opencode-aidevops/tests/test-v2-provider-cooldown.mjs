@@ -198,3 +198,81 @@ test("V2 pool waits out short remaining cooldown and honours request abort signa
   assert.equal(event.response, undefined);
   assert.equal(event.request.headers.get("authorization"), "Bearer sole-token");
 });
+
+test("V2 replaces inherited V1 oauth-pool env tokens while preserving explicit static keys (GH#43943)", async () => {
+  const saved = {
+    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    AIDEVOPS_ANTHROPIC_API_KEY_SOURCE: process.env.AIDEVOPS_ANTHROPIC_API_KEY_SOURCE,
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+    AIDEVOPS_OPENAI_API_KEY_SOURCE: process.env.AIDEVOPS_OPENAI_API_KEY_SOURCE,
+  };
+  try {
+    process.env.ANTHROPIC_API_KEY = "v1-anthropic-oauth-inherited-fixture";
+    process.env.AIDEVOPS_ANTHROPIC_API_KEY_SOURCE = "oauth-pool";
+    process.env.OPENAI_API_KEY = "v1-openai-oauth-inherited-fixture";
+    process.env.AIDEVOPS_OPENAI_API_KEY_SOURCE = "oauth-pool";
+
+    const anthropicSeat = { email: "v2@example.com", access: "v2-fresh-anthropic", status: "idle" };
+    const openaiSeat = { email: "codex@example.com", access: "v2-fresh-openai", accountId: "acct-1", status: "idle" };
+    const runtime = createV2ProviderAuthRuntime({
+      getAccounts: (provider) => {
+        if (provider === "anthropic") return [anthropicSeat];
+        if (provider === "openai") return [openaiSeat];
+        return [];
+      },
+      selectRuntimePoolAccount: async (provider) => (provider === "anthropic" ? anthropicSeat : openaiSeat),
+      patchAccount: () => {},
+    });
+
+    assert.equal(process.env.ANTHROPIC_API_KEY, "aidevops-oauth-pool");
+    assert.equal(process.env.AIDEVOPS_ANTHROPIC_API_KEY_SOURCE, "oauth-pool");
+    assert.equal(process.env.OPENAI_API_KEY, "aidevops-oauth-pool");
+    assert.equal(process.env.AIDEVOPS_OPENAI_API_KEY_SOURCE, "oauth-pool");
+
+    // Host that read ANTHROPIC_API_KEY before plugin init still routes through pool.
+    const inheritedAnthropic = makeAnthropicEvent("ses_gh43943", { response: undefined }, "v1-anthropic-oauth-inherited-fixture");
+    await runtime.httpRequest(inheritedAnthropic);
+    assert.equal(inheritedAnthropic.request.headers.get("authorization"), "Bearer v2-fresh-anthropic");
+    assert.equal(inheritedAnthropic.request.headers.get("x-api-key"), null);
+
+    // Unrelated static key (e.g. from auth.json) is still untouched.
+    const authJsonStatic = makeAnthropicEvent("ses_gh43943", { response: undefined }, "dummy-static-auth-json-key");
+    const authJsonReq = authJsonStatic.request;
+    await runtime.httpRequest(authJsonStatic);
+    assert.equal(authJsonStatic.request, authJsonReq);
+
+    // Host that read inherited OpenAI oauth-pool token before init still routes to Codex.
+    const inheritedOpenAI = {
+      sessionID: "ses_gh43943_oai",
+      model: { providerID: "openai", id: "gpt-5.4" },
+      request: new Request("https://api.openai.com/v1/responses", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer v1-openai-oauth-inherited-fixture" },
+        body: JSON.stringify({ model: "gpt-5.4", input: "hi" }),
+      }),
+    };
+    await runtime.httpRequest(inheritedOpenAI);
+    assert.equal(inheritedOpenAI.request.url, "https://chatgpt.com/backend-api/codex/responses");
+    assert.equal(inheritedOpenAI.request.headers.get("authorization"), "Bearer v2-fresh-openai");
+
+    // Explicit static env key without oauth-pool source is never overwritten at activation.
+    process.env.ANTHROPIC_API_KEY = "dummy-explicit-static-env-key";
+    delete process.env.AIDEVOPS_ANTHROPIC_API_KEY_SOURCE;
+    const staticRuntime = createV2ProviderAuthRuntime({
+      getAccounts: (provider) => (provider === "anthropic" ? [anthropicSeat] : []),
+      selectRuntimePoolAccount: async () => anthropicSeat,
+      patchAccount: () => {},
+    });
+    assert.equal(process.env.ANTHROPIC_API_KEY, "dummy-explicit-static-env-key");
+    assert.equal(process.env.AIDEVOPS_ANTHROPIC_API_KEY_SOURCE, undefined);
+    const explicitStatic = makeAnthropicEvent("ses_gh43943_static", { response: undefined }, "dummy-explicit-static-env-key");
+    const explicitReq = explicitStatic.request;
+    await staticRuntime.httpRequest(explicitStatic);
+    assert.equal(explicitStatic.request, explicitReq);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});

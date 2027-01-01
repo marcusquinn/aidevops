@@ -24,6 +24,7 @@ import {
 } from "./v2-provider-request.mjs";
 import {
   alignSingleSeatCooldownDelay, logRateLimitCooldown, MAX_COOLDOWN_WAIT_MS,
+  PROVIDER_ACTIVATION_ENV, recordInheritedPoolToken,
   selectPooledProviderSeat, waitWithAbort,
 } from "./v2-provider-cooldown.mjs";
 import { usageUpdateFromHeaders } from "./oauth-pool-ordering.mjs";
@@ -44,15 +45,14 @@ function affinityKey(event) {
   ].join(":");
 }
 
-const PROVIDER_ACTIVATION_ENV = {
-  anthropic: ["ANTHROPIC_API_KEY", "AIDEVOPS_ANTHROPIC_API_KEY_SOURCE"],
-  openai: ["OPENAI_API_KEY", "AIDEVOPS_OPENAI_API_KEY_SOURCE"],
-  xai: ["XAI_API_KEY", "AIDEVOPS_XAI_API_KEY_SOURCE"],
-};
-
 function ensureProviderActivation(provider) {
   const vars = PROVIDER_ACTIVATION_ENV[provider];
-  if (vars && !process.env[vars[0]]) {
+  if (!vars) return;
+  const current = process.env[vars[0]];
+  if (!current || process.env[vars[1]] === "oauth-pool") {
+    if (current && current !== POOL_MARKER) {
+      recordInheritedPoolToken(provider, current);
+    }
     process.env[vars[0]] = POOL_MARKER;
     process.env[vars[1]] = "oauth-pool";
   }
