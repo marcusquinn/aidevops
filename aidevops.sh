@@ -1965,6 +1965,15 @@ _main_dispatch_opencode_tools() {
 	return $?
 }
 
+_main_dispatch_blood_browser() {
+	if ! check_cmd node; then
+		print_error "Blood Browser requires Node.js 20+" >&2
+		return 1
+	fi
+	node "${AIDEVOPS_CLI_MODULES_DIR%/aidevops-cli}/blood-browser-helper.mjs" "$@" || return $?
+	return 0
+}
+
 _main_dispatch() {
 	local command="$1" check_workflows_helper="$2"
 	shift 2
@@ -2043,6 +2052,7 @@ _main_dispatch() {
 	email) _cmd_email "$@" ;;
 	stats | observability) _dispatch_helper "observability-helper.sh" "observability-helper.sh" "$@" ;;
 	tabby) _dispatch_helper "tabby-helper.sh" "tabby-helper.sh" "$@" ;;
+	blood-browser) _main_dispatch_blood_browser "$@" ;;
 	opencode-browse) _dispatch_helper "opencode-browse-helper.sh" "opencode-browse-helper.sh" "${@:-status}" ;;
 	buzz) _dispatch_helper "buzz-desktop-helper.sh" "buzz-desktop-helper.sh" "$@" ;;
 	init-routines) _dispatch_helper "init-routines-helper.sh" "init-routines-helper.sh" "$@" ;;

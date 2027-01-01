@@ -86,6 +86,7 @@ _help_commands() {
 	echo "  stats <cmd>        LLM usage analytics (summary/models/projects/costs/trend)"
 	echo "  tabby <cmd>        Manage Tabby profiles (sync/status) and remote tmux tabs (sessions)"
 	echo "  buzz <cmd>         Manage Buzz Desktop OpenCode ACP compatibility"
+	echo "  blood-browser [cmd] Opt-in automation for trusted test pages (status/setup/smoke/help)"
 	echo "  opencode-browse [cmd] Drive your own browser via OpenCode browse (status/pair/install/doctor)"
 	echo "  parent-status <N>  Show decomposition state of parent-task issue #N (alias: ps)"
 	echo "  detect             Find and register aidevops projects"

@@ -911,6 +911,7 @@ release scope require it, and bind remote evidence to the exact PR head.
 - [Git Workflow](.agents/workflows/git-workflow.md)
 - [Security](.agents/aidevops/security.md)
 - [Browser Automation](.agents/tools/browser/browser-automation.md)
+- [Blood Browser (opt-in test page automation)](.agents/tools/browser/blood-browser.md)
 - [Stagehand v4 (opt-in local browser)](.agents/tools/browser/stagehand.md)
 - [Creative Production](.agents/workflows/creative-production.md)
 - [Reports](.agents/reports/general.md)
