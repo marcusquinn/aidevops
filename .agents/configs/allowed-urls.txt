@@ -367,6 +367,7 @@ docs.tavily.com
 docs.together.ai
 docs.unstract.com
 docs.urbit.org
+docs.vidlab.ai
 docs.virustotal.com
 docs.warp.dev
 docs.watercrawl.dev
@@ -791,6 +792,7 @@ vercel.com
 verify.twilio.com
 via.placeholder.com
 videorouter.sh
+vidlab.ai
 warmupinbox.com
 warp.dev
 wave.webaim.org

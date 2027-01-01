@@ -7,6 +7,7 @@
 
 - `.agents/content/media-generation-providers.md` — Canonical hosted/local provider routing
 - `.agents/content/video-kie.md` — Kie.ai image/video/audio Market API
+- `.agents/content/video-vidlab.md` — VidLab clip estimates by duration, resolution, audio and reference inputs
 - `.agents/content/video-videorouter.md` — VideoRouter cheapest-host media routing (H3, Wan, Seedance, Kling, Veo)
 - `.agents/content/video-runpod.md` — Runpod Public Endpoints and bring-your-own-model GPUs
 - `.agents/scripts/media-gen-cost-helper.sh` — API vs GPU-rental batch cost and break-even

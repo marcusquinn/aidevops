@@ -592,7 +592,7 @@ restart the host. See
 | **Automate** | Scheduling, dispatch, monitoring, routines, and background orchestration |
 | **Build+** | Default coordinator: planning and full-loop delivery across code, apps, systems, CI, releases, and DevOps |
 | **Business** | Company operations, strategy, accounting, finance, invoices, and management reporting |
-| **Content** | Writing, images, social, multi-channel stories, and content production coordination |
+| **Content** | Writing, images, social, multi-channel stories, and [media provider selection](.agents/content/media-generation-providers.md), including [VidLab cost estimates](.agents/content/video-vidlab.md) |
 | **Health** | Evidence-aware health, fitness, nutrition, and wellness guidance |
 | **Legal** | Legal research, contracts, privacy, compliance, and GDPR guidance |
 | **Marketing-Sales** | Campaigns, CRM, email, outreach, paid ads, direct response, and CRO |
