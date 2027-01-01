@@ -77,8 +77,8 @@ Command options:
               --landscape --print-background --tagged-pdf
   -o must be a new file under the current directory or AIDEVOPS_TEMP_DIR.
 path prints the pinned executable for disposable Playwright launches; --json adds
-args and env. Launch options: --disable-frame-rate-limit --settle-ms N
---page-memory-mb 64..4096 --process-per-page --jit.
+args and env. Launch options: --disable-frame-rate-limit --settle-ms 0..30000
+--process-per-page --jit. Playwright's own pipe transport is used; no port opens.
 --jit enables native JavaScript JIT (Linux x86-64) only with --sandbox docker
 or on a disposable CI host (CI=true); otherwise JIT stays off.`;
 
@@ -294,11 +294,12 @@ const utilityOptions = {
   "--disable-frame-rate-limit": { arity: 0, apply: flag("--disable-frame-rate-limit") },
   "--process-per-page": { arity: 0, apply: flag("--process-per-page") },
   "--settle-ms": { arity: 1, apply: (s, [v]) => s.flags.push(`--settle-ms=${integer(0, 30000, "--settle-ms")(v)}`) },
-  "--page-memory-mb": { arity: 1, apply: (s, [v]) => s.flags.push(`--page-memory-mb=${integer(64, 4096, "--page-memory-mb")(v)}`) },
 };
+// 0.1.14 accepts --page-memory-mb only with `serve --cdp` (a listener), so the
+// pipe launch path deliberately omits it.
 const utilities = {
   status: ["--sandbox"], setup: ["--sandbox"], doctor: ["--sandbox"], smoke: ["--sandbox", "--jit"], reference: [],
-  path: ["--json", "--jit", "--disable-frame-rate-limit", "--process-per-page", "--settle-ms", "--page-memory-mb"],
+  path: ["--json", "--jit", "--disable-frame-rate-limit", "--process-per-page", "--settle-ms"],
 };
 
 export function parseUtility(command, args, context = {}) {
