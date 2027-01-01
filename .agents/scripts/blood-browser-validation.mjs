@@ -3,7 +3,7 @@
 
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const media = { screenshot: { ".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg" }, pdf: { ".pdf": "pdf" } };
 
@@ -91,7 +91,7 @@ export function safeOutputPath(value, command, { cwd = process.cwd(), tempDir = 
   const realParent = realpathSync(parent);
   const inside = [cwd, tempDir].filter((dir) => dir && existsSync(dir)).some((dir) => {
     const rel = relative(realpathSync(dir), realParent);
-    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+    return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
   });
   if (!inside) fail("Output must be under the current directory or AIDEVOPS_TEMP_DIR.");
   let exists = true;

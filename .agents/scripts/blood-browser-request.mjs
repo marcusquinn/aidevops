@@ -25,7 +25,7 @@ const valued = (name, check) => (state, [value]) => state.flags.push(name, check
 const pageOptions = {
   "--wait-for": { arity: 1, repeat: true, apply: (s, [v]) => s.actions.push({ wait_for: selector(v) }) },
   "--click": { arity: 1, repeat: true, apply: (s, [v]) => s.actions.push({ click: selector(v) }) },
-  "--fill": { arity: 2, repeat: true, apply: (s, [v, value]) => s.actions.push({ fill: selector(v), value: text("--fill value", 2000)(value) }) },
+  "--fill": { arity: 2, repeat: true, apply: (s, [v, value]) => s.actions.push({ fill: selector(v), value: value === "" ? "" : text("--fill value", 2000)(value) }) },
   "--spec": { arity: 1, on: ["extract"], apply: (s, [v]) => { s.spec = inlineSpec(v); } },
   "--wait-until": { arity: 1, apply: valued("--wait-until", choice(waitUntil, "--wait-until")) },
   "--settle-ms": { arity: 1, apply: valued("--settle-ms", integer(0, 30000, "--settle-ms")) },
@@ -65,8 +65,8 @@ function parse(args, table, command) {
     }
     const name = aliases[token] ?? token;
     const option = table[name];
-    // Print only the option name: a rejected `--cookie=...` must not echo its value.
-    if (!option || (option.on && !option.on.includes(command))) fail(`Unsupported option for ${command}: ${token.split("=")[0]}. See blood-browser help.`);
+    // Unknown tokens may contain attached credentials, even without an equals sign.
+    if (!option || (option.on && !option.on.includes(command))) fail(`Unsupported option for ${command}. See blood-browser help.`);
     if (!option.repeat && state.seen.has(name)) fail(`${name} may only appear once.`);
     state.seen.add(name);
     const values = rest.splice(0, option.arity);

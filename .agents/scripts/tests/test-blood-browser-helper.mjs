@@ -32,6 +32,9 @@ test("page jobs pin origin, block private networks and keep actions ordered", ()
   assert.equal(args[args.indexOf("--allow-origin") + 1], "https://example.com");
   assert.ok(args.includes("--block-private-networks"));
   assert.throws(() => build("extract", ["https://example.com"]), /--spec/);
+  const clear = build("text", ["https://example.com", "--fill", "#q", ""]).args;
+  assert.deepEqual(JSON.parse(clear[clear.indexOf("--actions") + 1]), [{ fill: "#q", value: "" }]);
+  assert.throws(() => build("text", ["https://example.com", "--fill", "", ""]), /CSS selector/);
 });
 
 test("extraction tuning flags are validated and forwarded", () => {
@@ -94,11 +97,18 @@ test("arbitrary upstream flags are rejected without echoing values", () => {
   for (const option of rejected) {
     assert.throws(() => build("text", ["https://example.com", option, "x"]), /Unsupported option/, option);
   }
-  assert.throws(() => build("text", ["https://example.com", "--cookie=session-secret"]),
-    (error) => /Unsupported option for text: --cookie\./.test(error.message) && !error.message.includes("session-secret"));
+  for (const token of ["--cookie=session-secret", "-bsession-secret", "-HAuthorization: session-secret"]) {
+    const result = spawnSync(process.execPath, [helper, "text", "https://example.com", token], { encoding: "utf8" });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Unsupported option for text/);
+    assert.doesNotMatch(result.stderr, /session-secret/);
+  }
 });
 
 test("media outputs stay inside allowed directories and never overwrite", () => {
+  mkdirSync(join(cwd, "..cache"));
+  assert.equal(safeOutputPath("..cache/shot.png", "screenshot", context).path, join(cwd, "..cache", "shot.png"));
+  assert.throws(() => safeOutputPath("../shot.png", "screenshot", context), /Output must be under/);
   const shot = build("screenshot", ["https://example.com", "-o", "shot.jpg", "--full-page", "--selector", "main"]);
   assert.deepEqual(shot.output, { path: join(cwd, "shot.jpg"), format: "jpeg" });
   assert.deepEqual(shot.args.slice(-9, -5), ["--format", "jpeg", "-o", "-"]);
