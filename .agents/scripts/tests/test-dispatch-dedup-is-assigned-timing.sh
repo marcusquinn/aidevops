@@ -92,6 +92,12 @@ if [[ "${1:-}" == "api" ]]; then
 	rate_limit) out='{"resources":{"core":{"remaining":5000,"limit":5000,"reset":0},"graphql":{"remaining":5000,"limit":5000,"reset":0}}}' ;;
 	repos/*/issues/*/comments) out="[$(cat "$comments")]" ;;
 	repos/*/issues/*/timeline) out='[[]]' ;;
+	repos/*/git/matching-refs/heads*)
+		if [[ "${GH_STUB_REFS_SLEEP_SECONDS:-0}" =~ ^[1-9][0-9]*$ ]]; then
+			sleep "$GH_STUB_REFS_SLEEP_SECONDS"
+		fi
+		out='[[]]'
+		;;
 	repos/*/issues/[0-9]*)
 		out=$(jq -c '{state: (.state | ascii_downcase), title: "", body: "",
 			labels: .labels, assignees: .assignees,
@@ -380,12 +386,98 @@ EOF
 	return 0
 }
 
+# GH#43948: _is_stale_assignment reuses fetched comment pages into
+# _recover_stale_assignment without re-paginating, records stale_check
+# sub-stages, and cleans up its attempt-local temp file.
+test_stale_check_reuses_comments_and_instruments_substages() {
+	local snapshot="" rc=0 out="" comment_reads=0 leftover=0 gate="" missing=""
+	write_fixture stale
+	snapshot=$(cat "${GH_STUB_DIR}/meta.json")
+	export AIDEVOPS_TEMP_DIR="${TMP_DIR}/stale-tmp"
+	mkdir -p "$AIDEVOPS_TEMP_DIR"
+	: >"$GH_STUB_CALLS"
+	rm -f "$AIDEVOPS_DISPATCH_STAGES_LOG"
+	# Disable pre-stale comment readers (cooldown/cost) so only stale_check
+	# reads the comment thread; verify _recover_stale_assignment reuses the
+	# fetched pages (1 read for evaluation + 1 fresh recheck before takeover = 2,
+	# not 3 with a redundant uncached recovery fetch).
+	out=$(DISPATCH_COOLDOWN_AFTER_LAUNCH_FAILURE_SECONDS=0 AIDEVOPS_DDH_SKIP_COST_BUDGET=1 \
+		AIDEVOPS_DISPATCH_STAGE_ISSUE=123 AIDEVOPS_DISPATCH_STAGE_REPO=owner/repo \
+		ISSUE_META_JSON="$snapshot" "$HELPER" is-assigned 123 owner/repo runner 2>/dev/null) || rc=$?
+	comment_reads=$(grep -cE '^api repos/owner/repo/issues/123/comments' "$GH_STUB_CALLS" 2>/dev/null) || comment_reads=0
+	leftover=$(find "$AIDEVOPS_TEMP_DIR" -name 'stale-comments.*' 2>/dev/null | wc -l | tr -d ' ')
+	if [[ "$rc" -ne 1 || "$out" != STALE_* ]]; then
+		fail "stale check completes recovery with reused comment pages" "rc=${rc} out=${out}"
+		return 0
+	fi
+	if [[ "$comment_reads" -ne 2 ]]; then
+		fail "stale recovery reuses evaluated comment pages without re-fetching" "comment_reads=${comment_reads} (expected 2: eval + fresh recheck)"
+		return 0
+	fi
+	if [[ "$leftover" -ne 0 ]]; then
+		fail "stale check removes attempt-local comment pages file" "leftover=${leftover}"
+		return 0
+	fi
+	for gate in comments_fetch threshold_context open_pr_check branch_activity recovery; do
+		grep -qE "	#123	owner/repo	dedup\.layer6\.stale_check\.${gate}	[0-9]+	complete	" "$AIDEVOPS_DISPATCH_STAGES_LOG" 2>/dev/null ||
+			missing="${missing} ${gate}"
+	done
+	if [[ -n "$missing" ]]; then
+		fail "stale_check records sub-stage rows under dispatcher context" "missing:${missing}"
+		return 0
+	fi
+	pass "stale_check reuses comment pages into recovery, cleans temp file, records sub-stages"
+	return 0
+}
+
+# GH#43948: slow matching-refs/heads/ pagination is bounded by
+# STALE_BRANCH_REFS_TIMEOUT_SECONDS and fails closed (preserves assignment,
+# never unassigns) while recording the slow branch_activity sub-stage.
+test_stale_check_bounds_slow_matching_refs_fail_closed() {
+	local snapshot="" rc=0 out="" start_s=0 elapsed_s=0 edit_calls=0
+	write_fixture stale
+	snapshot=$(cat "${GH_STUB_DIR}/meta.json")
+	: >"$GH_STUB_CALLS"
+	rm -f "$AIDEVOPS_DISPATCH_STAGES_LOG"
+	start_s="$SECONDS"
+	out=$(DISPATCH_COOLDOWN_AFTER_LAUNCH_FAILURE_SECONDS=0 AIDEVOPS_DDH_SKIP_COST_BUDGET=1 \
+		STALE_BRANCH_REFS_TIMEOUT_SECONDS=1 GH_STUB_REFS_SLEEP_SECONDS=10 \
+		AIDEVOPS_DISPATCH_STAGE_ISSUE=123 AIDEVOPS_DISPATCH_STAGE_REPO=owner/repo \
+		ISSUE_META_JSON="$snapshot" "$HELPER" is-assigned 123 owner/repo runner 2>/dev/null) || rc=$?
+	elapsed_s=$((SECONDS - start_s))
+	edit_calls=$(grep -cE '^issue edit' "$GH_STUB_CALLS" 2>/dev/null) || edit_calls=0
+	if [[ "$rc" -ne 0 || "$out" != ASSIGNED:* ]]; then
+		fail "slow matching-refs timeout fails closed and preserves assignment" "rc=${rc} out=${out}"
+		return 0
+	fi
+	if [[ "$elapsed_s" -ge 6 ]]; then
+		fail "slow matching-refs is bounded by STALE_BRANCH_REFS_TIMEOUT_SECONDS" "elapsed_s=${elapsed_s}"
+		return 0
+	fi
+	if [[ "$edit_calls" -ne 0 ]]; then
+		fail "timed-out branch check never mutates issue assignment" "edit_calls=${edit_calls}"
+		return 0
+	fi
+	if ! grep -qE '	#123	owner/repo	dedup\.layer6\.stale_check\.branch_activity	[0-9]+	complete	' "$AIDEVOPS_DISPATCH_STAGES_LOG" 2>/dev/null; then
+		fail "timed-out branch_activity sub-stage is recorded in dispatch-stages.tsv"
+		return 0
+	fi
+	if grep -qE '	#123	owner/repo	dedup\.layer6\.stale_check\.recovery	' "$AIDEVOPS_DISPATCH_STAGES_LOG" 2>/dev/null; then
+		fail "timed-out branch_activity never enters recovery"
+		return 0
+	fi
+	pass "slow matching-refs pagination bounds cleanly (${elapsed_s}s), fails closed, and logs branch_activity"
+	return 0
+}
+
 test_snapshot_skips_metadata_read
 test_stale_fixture_recovers
 test_incomplete_snapshot_falls_back
 test_substage_rows
 test_reason_file
 test_layer6_uses_reason_file
+test_stale_check_reuses_comments_and_instruments_substages
+test_stale_check_bounds_slow_matching_refs_fail_closed
 
 printf '\n%s tests, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]] || exit 1
