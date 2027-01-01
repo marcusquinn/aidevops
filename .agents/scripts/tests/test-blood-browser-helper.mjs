@@ -74,7 +74,10 @@ test("batches are bounded, ordered and never mix loopback with public targets", 
 });
 
 test("URLs and extra origins reject credentials, plain HTTP and paths", () => {
-  assert.throws(() => build("text", ["https://user:pass@example.com"]), /without credentials/);
+  const credentialed = new URL("https://example.com");
+  credentialed.username = "user";
+  credentialed.password = "fixture";
+  assert.throws(() => build("text", [credentialed.href]), /without credentials/);
   assert.throws(() => build("text", ["http://example.com"]), /HTTPS or loopback/);
   assert.throws(() => build("text", ["file:///etc/passwd"]), /HTTPS or loopback/);
   assert.throws(() => build("text", ["example.com"]), /absolute URL/);
