@@ -49,8 +49,26 @@ Stagehand is not recommended; it is available only when the user explicitly asks
 | Crawl4AI | Navigate + extract only | `python3 -m venv ~/.aidevops/crawl4ai-venv && pip install crawl4ai` |
 | Stagehand v3 (historical script) | Full (AI-dependent latency) | Existing `bench-stagehand.mjs` targets the older SDK; keep its result separate from v4. |
 | Stagehand v4.1.0 | Opt-in isolated local browser; AI extraction needs explicit model/key | `bash .agents/scripts/stagehand-v4-helper.sh setup`; a deterministic like-for-like page-extraction comparison is below; the full test matrix is not yet run on v4. |
-| Blood Browser `0.1.14` | Opt-in lightweight JS extraction & CDP comparison (sandboxed Docker for public web) | `aidevops blood-browser setup` (local CLI only; Docker/CDP benchmarks run upstream `ghcr.io/context-dot-dev/blood-browser` directly); see dated [Blood Browser v0.1.14 vs Playwright Chromium benchmark](../../../todo/research/2027-01-01-blood-browser-v0.1.14-benchmark.md) (2027-01-01) |
+| Blood Browser `0.1.14` (opt-in candidate) | Extraction CLI + Playwright `executablePath` drop-in; not visual QA | `aidevops blood-browser setup` (host) or `setup --sandbox docker` (pinned image for public pages); see below and the dated [Blood Browser v0.1.14 vs Playwright Chromium benchmark](../../../todo/research/2027-01-01-blood-browser-v0.1.14-benchmark.md) (2027-01-01) |
 | Playwriter (legacy, not recommended) | Full | Retained only for historical comparison; skip unless explicitly benchmarking an existing setup |
+
+### Blood Browser opt-in candidate
+
+Benchmark only when explicitly requested; it never replaces the Playwright
+default. Run two workloads and keep them separate:
+
+- **Light extraction:** the same URL list via `aidevops blood-browser render URL... --outputs markdown,text -j 4 --block image,font,media --timings` vs sequential Playwright `chromium-headless-shell`. Use `--sandbox docker` for any third-party page; loopback fixtures run on the host.
+- **JS-heavy SPA / E2E:** the same Playwright suite launched with `executablePath`, `args` and `env` from `aidevops blood-browser path --json` vs stock Chromium. Keep `workers` identical.
+
+Report wall time, peak RSS and process count (e.g. `/usr/bin/time -v` or
+`ps` sampling), plus **extraction parity**: per-URL text/markdown equality
+or row counts against Playwright, and the pass/fail set per test. A faster run
+with missing content is a failure. JIT is off by default; Linux x86-64 JIT
+results need `--jit` with `--sandbox docker` or `CI=true` on a disposable runner
+and must be labelled as such. Apple silicon has no JS JIT.
+
+Recorded results: see "Blood Browser v0.1.14 vs Playwright Chromium (2027-01-01)"
+below. On streamed SSR routes use `--wait-until settled --settle-ms 8000` or more.
 
 ## Running Benchmarks
 
