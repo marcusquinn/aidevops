@@ -111,19 +111,6 @@ Tasks with no open blockers - ready to work on. Use `/ready` to refresh this lis
 <!--TOON:ready[0]{id,desc,owner,tags,est,logged}:
 -->
 
-- [x] t19539 Stop git worktree list consumers from fetching, gc-ing or removing relocated private retirement trees #type:bug tier:standard assignee:alex-solovyev ref:GH#41503 logged:2026-12-05 -> [todo/tasks/t19539-brief.md] pr:#41538 completed:2026-12-05
-
-- [x] t19535 Write guard ignores local_only and tells operators to use a route that cannot complete #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41475 logged:2026-12-05 -> [todo/tasks/t19535-brief.md] pr:#41891 completed:2026-12-07
-
-- [x] t19519 worker-watchdog still picks its scheduler backend from a systemctl --user exit code #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41361 logged:2026-12-04 -> [todo/tasks/t19519-brief.md] pr:#41363 completed:2026-12-05
-
-- [x] t19500 Follow-up to PR #41257: scheduler enable failure can abort setup.sh, and the shared systemd host check is unused #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41260 logged:2026-12-03 -> [todo/tasks/t19500-brief.md] pr:#41269 completed:2026-12-03
-
-- [x] t19501 Pre-push typecheck blocks instead of deferring when the JS package manager itself is absent #auto-dispatch #priority:medium #type:bug tier:standard ref:GH#41261 pr:#41265 logged:2026-12-03 -> [todo/tasks/t19501-brief.md] completed:2026-12-03
-
-- [x] t19502 AIDEVOPS_SCHEDULER overrides the backend only in three helpers, not in setup, migrations, pulse or deferred jobs #auto-dispatch #priority:medium #type:bug tier:thinking ref:GH#41262 logged:2026-12-03 -> [todo/tasks/t19502-brief.md] pr:#41289 completed:2026-12-03
-
-- [x] t19498 Linux scheduler detection must read the host, not one systemctl --user status call #auto-dispatch #priority:high #type:bug tier:standard ref:GH#41251 logged:2026-12-03 -> [todo/tasks/t19498-brief.md] pr:#41257 completed:2026-12-03
 
 
 
@@ -131,7 +118,12 @@ Tasks with no open blockers - ready to work on. Use `/ready` to refresh this lis
 
 
 
-- [x] t18783 OpenCode 2.x migration-readiness checks (V2 parity tracker) #feat #parent-task ref:GH#35902 logged:2026-10-29 -> [todo/tasks/t18783-brief.md] verified:2026-12-10 completed:2026-12-10
+
+
+
+
+
+
 
 
 
@@ -1261,7 +1253,6 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 
 
-- [-] t19189 Run SRT synthetic qualification on NixOS arm64 and Intel macOS hosts #feat #no-auto-dispatch ref:GH#39363 declined:2026-12-11
 
 
 
@@ -1389,145 +1380,75 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 
 
-- [x] t19449 feat: automatic stranded-heading page breaks in document-creation-helper.sh PDF conversion #auto-dispatch #feat ref:GH#40863 pr:#40865 completed:2026-12-01
 
-- [x] t19453 Approval final-state check rejects concurrent status:claimed interactive claim and re-applies needs-maintainer-review #auto-dispatch #bug ref:GH#40878 pr:#40881 completed:2026-12-01
 
-- [x] t19454 fix(full-loop): commit-and-pr validator must not block on test failures that reproduce on the PR base #auto-dispatch #feat ref:GH#40892 pr:#40895 completed:2026-12-01
 
-- [x] t19460 Compaction rotates off a usage-exhausted OpenAI pool and tells the user to restart #bug #interactive ref:GH#40921 assignee:marcusquinn pr:#40923 logged:2026-12-01 started:2026-12-01 completed:2026-12-01
 
-- [x] t19461 Compaction entitlement rejection (t18957) cannot switch the running window and is forgotten on restart #auto-dispatch #bug ref:GH#40922 pr:#40940 logged:2026-12-01 -> [todo/tasks/t19461-brief.md] completed:2026-12-01
 
-- [x] t19462 fix(tests): scratch-worktree fresh-base fetch fails in two worktree suites from interactive macOS sessions (error hidden) #auto-dispatch #bug ref:GH#40942 pr:#40943 completed:2026-12-01
 
-- [x] t19463 fix(mcp): load every MCP on demand, including user-added servers #auto-dispatch #bug ref:GH#40958 assignee:marcusquinn logged:2026-12-01 started:2026-12-01 -> [todo/tasks/t19463-brief.md] pr:#40964 completed:2026-12-01
 
-- [x] t19464 fix(mcp): load user-added MCPs on demand in OpenCode V2 and Codex #auto-dispatch #bug ref:GH#40962 logged:2026-12-01 -> [todo/tasks/t19464-brief.md] pr:#40965 completed:2026-12-09
 
-- [x] t19465 dirty-worktree-backup-helper: hard-link unchanged untracked payload files across consecutive backups #auto-dispatch #feat ref:GH#40967 pr:#40975 completed:2026-12-01
 
-- [x] t19466 fix(interactive-start): starting an issue from a sibling issue's linked worktree reuses that worktree #auto-dispatch #bug ref:GH#40979 assignee:marcusquinn logged:2026-12-01 started:2026-12-01 -> [todo/tasks/t19466-brief.md] pr:#40981 completed:2026-12-01
 
-- [x] t19467 docs(testing): add a disposable cross-filesystem verification recipe (hdiutil APFS image / rootless Linux) #auto-dispatch #documentation ref:GH#40983 logged:2026-12-01 -> [todo/tasks/t19467-brief.md] pr:#40985 completed:2026-12-01
 
-- [x] t19468 fix(release): classify post-release deploy setup-lock contention (exit 75) as deferred, not PARTIAL RELEASE SUCCESS failure #auto-dispatch #bug ref:GH#40992 logged:2026-12-01 -> [todo/tasks/t19468-brief.md] pr:#40994 completed:2026-12-01
 
-- [x] t19469 fix(setup): incremental/scoped agent deploys drop agent-source primary symlinks, OpenCode refuses to start #bug #interactive #priority:high ref:GH#41001 assignee:marcusquinn logged:2026-12-01 started:2026-12-02 -> [todo/tasks/t19469-brief.md] pr:#41011 completed:2026-12-02
 
-- [x] t19470 fix(opencode-plugin): adaptive-thinking steps exhaust 32K output on reasoning and silently stop interactive sessions #bug #interactive #priority:high ref:GH#41002 assignee:marcusquinn pr:#41009 logged:2026-12-01 started:2026-12-02 -> [todo/tasks/t19470-brief.md] completed:2026-12-02
 
-- [x] t19482 fix(release): release status signature verification runs git fetch in the canonical checkout #auto-dispatch #bug ref:GH#41151 pr:#41165 completed:2026-12-02
 
-- [x] t19485 perf: session-miner extraction scans whole part table for changed stores #auto-dispatch #performance ref:GH#41198 pr:#41199 completed:2026-12-03
 
-- [x] t19486 security-audit: pinned checksum-verified gitleaks, trivy, zizmor and osv-scanner #auto-dispatch #enhancement #interactive tier:standard ~3h ref:GH#41211 logged:2026-12-03 -> [todo/tasks/t19486-brief.md] pr:#41219 completed:2026-12-03
 
-- [x] t19487 security-audit: JSON schema for security findings and audit reports #auto-dispatch #enhancement #interactive tier:standard ~2h ref:GH#41212 pr:#41215 logged:2026-12-03 -> [todo/tasks/t19487-brief.md] completed:2026-12-03
 
-- [x] t19488 security-audit: import getsentry gha-security-review skill (Apache-2.0) and wire it into /security-audit #auto-dispatch #enhancement #interactive tier:standard ~2h ref:GH#41213 logged:2026-12-03 -> [todo/tasks/t19488-brief.md] pr:#41220 completed:2026-12-03
 
-- [x] t19489 PQC audit Phase 1: read-only deployment cryptographic inventory and threat model (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41227 verified:2026-12-03 completed:2026-12-03
 
-- [x] t19490 PQC audit Phase 2: strengthen present-day security #no-auto-dispatch #security-review ref:GH#41228 verified:2026-12-10 completed:2026-12-10
 
-- [x] t19540 PQC Phase 2 batch 1: keyed-hash credential comparison and PQ-hybrid SSH KEX guidance #auto-dispatch #enhancement #interactive tier:standard ~25m ref:GH#41505 logged:2026-12-05 -> [todo/tasks/t19540-brief.md] pr:#41507 completed:2026-12-05
 
-- [x] t19491 PQC audit Phase 3: protect long-lived confidential data with ML-KEM hybrid envelopes #no-auto-dispatch #security-review ref:GH#41229 verified:2026-12-10 completed:2026-12-10
 
-- [x] t19492 PQC audit Phase 4: protect approvals and software updates with ML-DSA signatures #no-auto-dispatch #security-review ref:GH#41230 verified:2026-12-10 completed:2026-12-10
 
-- [x] t19493 PQC audit Phase 5: external constraints and lower-priority cleanup #no-auto-dispatch #security-review ref:GH#41231 verified:2026-12-10 completed:2026-12-10
 
-- [x] t19497 Convert remaining short origin/<branch> consumers to full refnames (GH#41208 follow-up) #auto-dispatch #bug ref:GH#41243 pr:#41254 completed:2026-12-03
 
-- [x] t19499 GH#41204 phase 2: opt-in headless macOS LaunchDaemon (UserName) schedulers when gui/<uid> is unavailable #feat ref:GH#41252 pr:#41297 completed:2026-12-10
 
-- [x] t19505 fix: PR CI ShellCheck severity diverges from release preflight, so warnings block releases after merge #auto-dispatch #bug ref:GH#41271 pr:#41276 completed:2026-12-03
 
-- [x] t19508 fix: repo-verify pre-push tests 13b2-13b4 fail when bun is installed on host #auto-dispatch #bug ref:GH#41287 pr:#41290 completed:2026-12-03
 
-- [-] t19507 fix: test fixtures omit launchd-domain-lib.sh, blocking release PR import-check #bug ref:GH#41284 cancelled:2026-12-04 cancel-reason:superseded-by-GH#41281-pr#41286
 
-- [x] t19509 fix: SC2337 in agent-deploy.sh mail check blocks v3.39.332 release preflight #bug ref:GH#41299 pr:#41300 completed:2026-12-03
 
-- [x] t19522 issue-sync drops wrapped acceptance-criteria lines when promoting them to Done when #auto-dispatch #bug ref:GH#41386 pr:#41389 completed:2026-12-04
 
-- [x] t19523 Dispatch-intent labels: adding auto-dispatch or no-auto-dispatch removes the opposite for every writer; approval keeps an existing hold #bug ref:GH#41393 pr:#41396 completed:2026-12-04
 
-- [x] t19524 Approval continuity: dependency-pass label transitions (needs-dependency) make signed issue approvals STALE #auto-dispatch #bug ref:GH#41394 pr:#41397 completed:2026-12-04
 
-- [x] t19528 issue-sync enrich replaces full issue titles with its 80-char truncation #auto-dispatch #bug ref:GH#41447 pr:#41448 completed:2026-12-05
 
-- [x] t19552 Clear SC2120 release-preflight blockers in headless-runtime-lib and worktree-recovery-lifecycle-helper #bug ref:GH#41541 pr:#41542 completed:2026-12-05
 
-- [x] t19554 Staging sweep re-reports empty or unverifiable retirement containers every pass #auto-dispatch #bug ref:GH#41545 pr:#41550 completed:2026-12-05
 
-- [x] t19555 privacy guard: match private entity names case-insensitively in public GitHub writes #auto-dispatch #bug #security ref:GH#41552 pr:#41554 completed:2026-12-05
 
-- [x] t19564 fix(release): recover stale foreign reserved lanes with a verified failed pre-publication record #bug ref:GH#41598 -> [todo/tasks/t19564-brief.md] pr:#41604 completed:2026-12-06
 
-- [x] t19567 test-agent-auto-sync resolves fixture git by enumerating FHS directories and fails where git lives elsewhere #priority:medium #type:bug ref:GH#41601 pr:#41606 completed:2026-12-06
 
-- [x] t19570 fix: portable PATH sandbox for tool-absence test fixtures on NixOS and macOS #bug #priority:medium #type:bug ref:GH#41609 pr:#41611 completed:2026-12-06
 
-- [x] t19579 Reclaim orphaned canonical restore-proof scratch slots (.restore-*) under producer transactions whose proof is never retried #bug #worktree ref:GH#41661 pr:#41665 completed:2026-12-06
 
-- [x] t19583 fix(worktree): prune legacy creation-backend rows of removed worktrees (unbounded registry growth on macOS) #bug ref:GH#41680 -> [todo/tasks/t19583-brief.md] pr:#41689 completed:2026-12-06
 
-- [x] t19585 fix(reclaim): age out any worktree idle 30+ days (aged-idle), archiving local work first #bug ref:GH#41686 -> [todo/tasks/t19585-brief.md] pr:#41693 completed:2026-12-06
 
-- [x] t19602 fix(chat-agent): install races launchctl bootout and leaves jobs unloaded #bug ref:GH#41748 pr:#41750 completed:2026-12-06
 
-- [x] t19604 fix(guard): canonical git init guard refuses GIT_CONFIG_GLOBAL=/dev/null, breaking model-replay qualification and the macOS local gate #auto-dispatch #bug #priority:high ref:GH#41755 pr:#41757 completed:2026-12-06
 
-- [x] t19605 fix(guard): canonical shell parser ignores newline command separators, hiding later git invocations from the command guard #auto-dispatch #bug #priority:medium ref:GH#41764 pr:#41767 completed:2026-12-06
 
-- [x] t19606 fix(test): maintenance-incremental apply test calls the real git maintenance scheduler and fails with launchctl unavailable #auto-dispatch #bug #priority:medium ref:GH#41765 pr:#41776 completed:2026-12-07
 
-- [x] t19618 fix(reclaim): trash reaper killed by cleanup unit cgroup teardown; .reclaim-trash grows #bug ref:GH#41907 pr:#41909 completed:2026-12-07
 
-- [x] t19640 repo-activity-digest: wait out gh-transport local deferrals and list every people's issue #bug ref:GH#42282 pr:#42283 completed:2026-12-09
 
-- [x] t19641 release-lane-helper: treat gh-transport local-admission deferrals as retryable reads #auto-dispatch #bug ref:GH#42284 pr:#42285 completed:2026-12-09
 
-- [x] t19642 gh shim local jq offload breaks @base64d on wrapped contents API base64, blocking every release-lane read #bug ref:GH#42286 pr:#42287 completed:2026-12-09
 
-- [x] t19651 repo-activity-digest: group people's issues by person with per-person counts #feat ref:GH#42347 pr:#42349 completed:2026-12-09
 
-- [x] t19652 feat(chat-agent): broker named read-only data queries #feat ref:GH#42352 pr:#42353 completed:2026-12-09
 
-- [x] t19653 feat(chat-agent): maintainers file chat issues without the review hold #feat ref:GH#42365 pr:#42368 completed:2026-12-09
 
-- [x] t19654 feat(chat-agent): optionally auto-join the agent to team group channels #auto-dispatch #feat ref:GH#42367 pr:#42373 completed:2026-12-10
 
-- [x] t19655 GH#42309 follow-up: never-bound trees in grace are held a day as pull-request-not-found #bug ref:GH#42370 pr:#42374 completed:2026-12-09
 
-- [x] t19656 lifecycle cleanup: review every ready row each pass, retire from a separate queue (one slow retirement no longer ends the review) #bug ref:GH#42463 pr:#42468 logged:2026-12-10 completed:2026-12-10
 
-- [x] t19657 dispatch: a worker that aborts at prelaunch should release its own never-bound worktree generation instead of leaving it for the 6 h never-bound closure #auto-dispatch #bug tier:thinking ref:GH#42465 pr:#42470 logged:2026-12-10 completed:2026-12-10
 
-- [x] t19665 Chat-agent broker prompt: describe group-restricted data query refusals #bug ref:GH#42686 pr:#42689 completed:2026-12-12
 
-- [x] t19667 Chat-agent docs: new deployment checklist, secret scope, restarts, prompt checklist and provider-API data adapters #documentation ref:GH#42724 pr:#42726 completed:2026-12-12
 
-- [x] t19668 red-main: test-canonical-model-tiers.sh #bug ref:GH#42728 pr:#42732 completed:2026-12-12
 
-- [x] t19669 red-main: test-terminal-blocker-circuit.sh #bug ref:GH#42729 pr:#42733 completed:2026-12-12
 
-- [x] t19670 Fix OpenCode 2 harness efficiency, trustworthy usage and learning feedback #auto-dispatch #bug ref:GH#42792 pr:#42797 completed:2026-12-12
 
-- [x] t19671 feat(cleanup): diagnose rapid disk space loss across operating systems with bounded read-only growth sampling #auto-dispatch #feat ref:GH#43103 pr:#43106 completed:2026-12-16
 
-- [x] t19672 Keep OpenCode 2 sessions out of disposable worktrees and return them to the repo root after cleanup #bug ref:GH#43224 pr:#43227 completed:2026-12-17
 
-- [x] t19674 fix(runtime-env): restore aidevops-owned PATH dirs after the scheduler login profile #bug #framework ref:GH#43436 pr:#43437 completed:2026-12-21
 
-- [x] t19675 test: keep four shell suites hermetic to the host PATH, Git shim and XDG cache #bug #testing ref:GH#43438 pr:#43440 completed:2026-12-21
 
-- [-] t19676 fix(git-guard): snapshot capture refuses a skipHash index rewritten by Git 2.54 #bug #framework ref:GH#43439 declined:2026-12-21
 
-- [x] t19677 fix: resolve bash from PATH in three Python helpers instead of hardcoding /bin/bash #bug #framework ref:GH#43441 pr:#43442 completed:2026-12-21
 
 ## In Progress
 
@@ -1570,7 +1491,7 @@ t165,Provider-agnostic task claiming via TODO.md,marcusquinn,orchestration archi
 -->
 
 ## Done
-<!-- todo-archive: high-water=t19448; older done/declined entries are in todo/done/YYYY-MM.md (GH#41532) -->
+<!-- todo-archive: high-water=t19677; older done/declined entries are in todo/done/YYYY-MM.md (GH#41532) -->
 
 ### Qlty Maintainability Recovery (A→C regression)
 
@@ -2534,83 +2455,31 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 
 
-- [x] t19503 perf(setup): deploy_aidevops_agents stage intermittently takes 10-38 min and holds the setup lock, timing out concurrent deploys and release reconcile #auto-dispatch #bug ref:GH#41263 verified:2026-12-03 completed:2026-12-07
 
-- [x] t19517 External outcome classifier: one transient-vs-terminal decision and a re-arm invariant #enhancement ref:GH#41329 pr:#42432,#42436 completed:2026-12-10
 
-- [x] t19516 Gate parity and generated fixtures: one gate definition for local and CI, with generated copy sets #enhancement ref:GH#41328 pr:#42425 completed:2026-12-10
 
-- [x] t19515 Capability resolution: one layer for host and runtime capabilities, with re-derivation validation #enhancement ref:GH#41327 pr:#42423 completed:2026-12-10
 
-- [x] t19514 Ownership authority: one record and one resolver for who owns this unit of work #enhancement ref:GH#41326 pr:#42430 completed:2026-12-10
 
-- [x] t19513 Systemic design: make ownership, capability, gate and outcome state structural #enhancement #parent ref:GH#41325 pr:#41390 completed:2026-12-10
 
-- [x] t19527 worktree cleanup: delete process census providers, root cwd inspector and census docs (#41439 part 3, final) #auto-dispatch #bug ref:GH#41445 pr:#41492 completed:2026-12-05
 
-- [x] t19525 worktree cleanup: remove process cwd census from the shell removal guard and its callers (#41439 part 2a) #auto-dispatch #bug #fix-the-fixer ref:GH#41443 pr:#41449 completed:2026-12-05
 
-- [x] t19544 feat(triage): label not-posted-with-aidevops on unsigned external framework issues, ask for /log-issue-aidevops, skip pulse triage #feat ref:GH#41527 -> [todo/tasks/t19544-brief.md] pr:#41533 completed:2026-12-05
 
-- [x] t19550 feat(full-loop): workflow-script-probe-helper replays github-script steps against live payloads with writes captured for runtime-verified evidence #auto-dispatch #feat ref:GH#41536 -> [todo/tasks/t19550-brief.md] pr:#41623 completed:2026-12-06
 
-- [x] t19545 parent: space- and file-efficient worktree lifecycle (task-scoped checkouts, O(1) retirement, warm pools, snapshot-free placement, done archive) #parent-task #performance #interactive tier:thinking ref:GH#41528 logged:2026-12-05 verified:2026-12-15 completed:2026-12-15
-  - [x] t19546 worktrees: task-scoped sparse checkouts for declared bulk-data paths (Files Scope re-includes, fail-open) #performance #interactive tier:standard parent:t19545 ref:GH#41529 logged:2026-12-05 pr:#41539 completed:2026-12-05
-  - [x] t19529 worktree retirement too slow to drain merged backlog; scope widened to O(1) retirement (same-filesystem trash rename + background reaper, delta-only orphan refs with 30-day expiry) #bug #interactive parent:t19545 ref:GH#41452 pr:#41582 completed:2026-12-06
-  - [x] t19571 worktrees: O(1) reclaim retirement via same-filesystem trash rename and background reaper #bug #interactive parent:t19545 ref:GH#41612 logged:2026-12-06 pr:#41618 completed:2026-12-06
-  - [x] t19547 worktrees: warm worktree pool for high-volume dispatch classes (reuse across issues) #performance #interactive tier:thinking parent:t19545 ref:GH#41530 logged:2026-12-05 pr:#42179 completed:2026-12-08
-  - [x] t19548 worktrees: opt-in macOS worktree volume outside Time Machine local snapshots, with same-volume dependency seed #performance #interactive tier:standard parent:t19545 blocked-by:t19546,t19571,t19547 ref:GH#41531 logged:2026-12-05 pr:#42252 completed:2026-12-09
-  - [x] t19549 planning: monthly todo/done archive for completed TODO entries and pruning of finished-task briefs #enhancement #interactive tier:standard parent:t19545 ref:GH#41532 logged:2026-12-05 pr:#41659 completed:2026-12-06
 
-- [x] t19551 worktree-add test suites fail on macOS with state-parent-must-be-canonical (pre-existing on main) #bug #auto-dispatch tier:standard ref:GH#41540 pr:#41548 logged:2026-12-05 completed:2026-12-05
 
-- [x] t19557 session-miner: file-path disqualifier suppresses explicit 'update AGENTS.md' instruction signal #auto-dispatch #bug ref:GH#41558 pr:#41562 completed:2026-12-07
 
-- [x] t19573 quality: fix ShellCheck 0.12 SC2337 pipefail grep -q races blocking the v3.39.339 release preflight #bug #interactive tier:simple ref:GH#41625 -> [todo/tasks/t19573-brief.md] pr:#41627 logged:2026-12-06 completed:2026-12-06
 
-- [-] t19561 release-lane: bind release preparation worktrees to the executor so dead preparing lanes recover while the parent session lives #auto-dispatch #bug #fix-the-fixer ref:GH#41581 declined:2026-12-07
 
-- [x] t19568 Canonical Git guard classifies by $PWD, so it refuses operations whose target is not canonical #bug #type:bug ref:GH#41602 pr:#41705 completed:2026-12-06
-- [x] t19566 Chat agent: @mention-driven OpenCode sessions per Nextcloud Talk channel #enhancement ref:GH#41600 pr:#41614 completed:2026-12-06
-- [x] t19563 Release lane dead end: recovered tagless reserved lane with dead own-host executor cannot be resumed, recovered or reconciled #auto-dispatch #bug #fix-the-fixer ref:GH#41597 pr:#41785 completed:2026-12-07
-- [x] t19592 fix(opencode-db-archive): idle-event expiry runs 7-10x slower than event inflow on 100 GB DBs under the scheduled Background QoS window #bug ref:GH#41712 pr:#42214 completed:2026-12-08
 
-- [x] t19597 fix(dispatch): retire a delivered previous-attempt worktree when the continuation selector skips it #auto-dispatch #bug ref:GH#41730 pr:#41918 completed:2026-12-07
 
-- [x] t19596 fix(reclaim): treat a merged PR as a finished attempt even when its issue stays open #auto-dispatch #bug ref:GH#41729 pr:#41740 completed:2026-12-07
 
-- [x] t19595 fix(reclaim): shrink worker idle windows under disk/quota pressure #auto-dispatch #bug ref:GH#41728 pr:#41869 completed:2026-12-07
 
-- [x] t19594 fix(disk): honour quota soft limit and reserve per-worktree footprint in dispatch admission #auto-dispatch #bug ref:GH#41726 pr:#41735 completed:2026-12-07
 
-- [x] t19601 fix(guard): canonical git init guard refuses test repos created under GIT_DIR/GIT_WORK_TREE, failing project validators #auto-dispatch #bug ref:GH#41744 pr:#41914 completed:2026-12-07
 
-- [x] t19600 fix: supervisor circuit breaker OPEN does not block dispatch (disk-quota incident 2026-12-06) #auto-dispatch #bug #fix-the-fixer ref:GH#41743 pr:#41863 completed:2026-12-07
-- [x] t19612 Memory audit: 114 memories have no tags #auto-dispatch #bug #self-improvement ref:GH#41872 pr:#41976 completed:2026-12-07
 
-- [x] t19621 parent: make the lifecycle registry the single worktree cleanup authority #parent-task #refactor tier:thinking ref:GH#41956 logged:2026-12-07 verified:2026-12-15 completed:2026-12-15
-  - [x] t19622 lifecycle: enroll framework-created PR worktrees (review-thread scanner, CI repair) in the registry at creation #bug #auto-dispatch parent:t19621 ref:GH#41957 logged:2026-12-07 pr:#41970 completed:2026-12-07
-  - [x] t19623 lifecycle: registry converges its own interrupted retirements (.lifecycle-retire-* containers) #bug parent:t19621 ref:GH#41958 logged:2026-12-07 pr:#42067 completed:2026-12-08
-  - [x] t19625 lifecycle: registry retires finished PR-bound worktrees and adopts the unenrolled backlog #enhancement #auto-dispatch parent:t19621 ref:GH#41980 logged:2026-12-07 pr:#42154 completed:2026-12-08
-  - [x] t19626 lifecycle: delete legacy cleanup pass and reclaim/Bash removal decisions (registry is the only authority) #enhancement #parent-task parent:t19621 ref:GH#41982 logged:2026-12-07 verified:2026-12-15 completed:2026-12-15
-    - [x] t19632 lifecycle: release registry admission and Git registration when restore-proof slots are cleaned #auto-dispatch #feat parent:t19626 ref:GH#42173 logged:2026-12-08 pr:#42182 completed:2026-12-08
-    - [x] t19633 lifecycle: reconcile junk registry admissions and add per-reason hold policy (recheck, TTL, needs-attention) #auto-dispatch #feat parent:t19626 ref:GH#42174 pr:#42222 logged:2026-12-08 completed:2026-12-09
-    - [x] t19634 lifecycle: add read-only worktree removal attribution report to worker-registry.py #auto-dispatch #feat parent:t19626 ref:GH#42175 logged:2026-12-08 pr:#42177 completed:2026-12-08
-    - [x] t19644 lifecycle: terminally reconcile planned retirements whose source, container and Git admin dir are all gone #auto-dispatch #bug tier:thinking parent:t19626 ref:GH#42299 pr:#42305 logged:2026-12-09 completed:2026-12-09
-    - [x] t19645 dispatch: worker that fails prelaunch lease renewal leaves a never-bound worktree and open lifecycle admission #auto-dispatch #bug tier:thinking parent:t19626 ref:GH#42301 pr:#42313 logged:2026-12-09 completed:2026-12-09
-    - [x] t19646 lifecycle remediation: per-defect rules that repair registry state left by known bugs #feat #parent-task tier:thinking parent:t19626 ref:GH#42308 logged:2026-12-09 verified:2026-12-09 completed:2026-12-09
-    - [x] t19647 lifecycle: registry cleanup pass closes never-bound generations that have nothing to lose #auto-dispatch #feat tier:thinking parent:t19626 ref:GH#42309 logged:2026-12-09 pr:#42343 completed:2026-12-09
-    - [x] t19649 docs: worktree removal triage (registry core vs producer fix vs remediation) and registry reliability checklist #documentation tier:standard parent:t19626 ref:GH#42312 pr:#42314 logged:2026-12-09 completed:2026-12-09
-  - [x] t19631 pulse cleanup: run the lifecycle registry pass before reclaim and observation-era passes #feat parent:t19621 ref:GH#42164 logged:2026-12-08 pr:#42165 completed:2026-12-08
 
-- [x] t19624 fix(worktree-sparse): sparse config read from stale canonical working tree; worker trees silently get full checkouts #auto-dispatch #bug ref:GH#41959 pr:#42129 completed:2026-12-08
 
-- [x] t19537 Scheduler setup-failure suite claims macOS executability but dies in its second test there #auto-dispatch #bug #type:bug ref:GH#41482 pr:#42280 completed:2026-12-09
 
-- [x] t19637 fix(worktree-archive): sparse-checkout worktrees fail archive snapshot with git_admin:unknown_entry:info and are never retired #bug ref:GH#42213 pr:#42219 completed:2026-12-09
 
-- [x] t19639 repo-activity-digest: daily repository digest for chat-agent update channels #feat ref:GH#42276 logged:2026-12-09 pr:#42278 completed:2026-12-09
 
-- [x] t19650 dispatch: claim-ready abort under GitHub core pressure wastes the launch and blocks redispatch for 2 h #auto-dispatch #bug tier:thinking ref:GH#42340 logged:2026-12-09 pr:#42344 completed:2026-12-09
 
-- [x] t19661 lifecycle(4e): delete legacy cleanup pass and reclaim/Bash removal decisions (Start-Gated) #auto-dispatch #enhancement #fix-the-fixer ref:GH#42505 pr:#43007 completed:2026-12-15
