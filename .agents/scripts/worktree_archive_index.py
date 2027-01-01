@@ -10,7 +10,7 @@ import re
 
 from worktree_archive_administration import administration, auto_merge_oid, git
 from worktree_archive_filesystem import supported_git_metadata
-from worktree_archive_state import intent_to_add_differs, inventories, supported_history, tagged_index
+from worktree_archive_state import intent_to_add_differs, require_no_git_filters, supported_history, tagged_index
 
 SHARED_INDEX = re.compile(rb'/.*/sharedindex\.(?:[0-9a-f]{40}|[0-9a-f]{64})')
 OBJECT_ID = re.compile(rb'(?:[0-9a-f]{40}|[0-9a-f]{64})')
@@ -75,6 +75,32 @@ def sparse_skip_worktree(root, admin, skipped):
         raise ValueError("git_admin:staged_skip_worktree")
 
 
+def _validate_index_entries(root, admin, common, entries):
+    """Partition and validate tracked index modes, gitlinks, metadata, and filters."""
+    gitlinks = []
+    regular_paths = []
+    all_paths = []
+    for metadata, entry_path in entries:
+        mode, oid, stage = metadata.split()
+        if stage != b"0":
+            raise ValueError("unmerged index cannot be represented by two patches")
+        if mode == b"160000":
+            gitlinks.append((entry_path, oid))
+        elif mode in (b"100644", b"100755", b"120000"):
+            regular_paths.append(entry_path)
+        else:
+            raise ValueError("submodules or unmerged entries require separate preservation")
+        all_paths.append(entry_path)
+    allow_modules = False
+    if gitlinks:
+        # GH#43957: accept gitlinks only after proving nothing unrepresented
+        # lives on disk or under `<admin>/modules`.
+        from worktree_archive_submodules import validate_submodules
+        allow_modules = validate_submodules(root, admin, common, gitlinks)
+    supported_git_metadata(root, regular_paths)
+    return allow_modules, all_paths
+
+
 def git_index_state(path, head=None, dirs=None):
     root = Path(path).resolve(strict=True)
     # A caller may pass directories it resolved moments earlier in the same pass;
@@ -94,11 +120,7 @@ def git_index_state(path, head=None, dirs=None):
     # One read yields both the --stage bytes (digest below) and the -v flags.
     tags, index = tagged_index(root)
     entries = [entry.split(b"\t", 1) for entry in index.split(b"\0") if entry]
-    if any(metadata.split()[2] != b"0" for metadata, _ in entries):
-        raise ValueError("unmerged index cannot be represented by two patches")
-    if any(metadata.split()[0] == b"160000" for metadata, _ in entries):
-        raise ValueError("submodule contents cannot be represented by two patches")
-    supported_git_metadata(root, (path for _, path in entries))
+    allow_modules, all_paths = _validate_index_entries(root, admin, common, entries)
     if any(tag.islower() for tag in tags):
         raise ValueError("index has skip-worktree/assume-unchanged entries")
     skipped = [path for tag, (_, path) in zip(tags, entries) if tag == b"S"]
@@ -110,7 +132,7 @@ def git_index_state(path, head=None, dirs=None):
     # Git-only preserves current HEAD, not abandoned reflog/previous-HEAD history.
     # Unknown administration, unique drafts and interrupted operations still need
     # preservation. Structured merges returned above preserve required ORIG_HEAD.
-    state = administration(root, dirs=(admin, common, shared_index))
+    state = administration(root, dirs=(admin, common, shared_index), allow_modules=allow_modules)
     if state['files'].get('config.worktree'):
         # GH#36883: only known runtime-local keys are preserved (as bytes, never
         # restored); unknown, mixed or comment-only configuration is refused.
@@ -126,7 +148,7 @@ def git_index_state(path, head=None, dirs=None):
     # administration() listed the same private prefixes in this pass.
     supported_history(root, admin, require_reachable_history=False, private_refs=list(state['refs']))
     # Retain the Git-filter/LFS preservation guard; git_snapshot lists untracked files itself.
-    inventories(root, index=index, untracked=False)
+    require_no_git_filters(root, all_paths)
     result = {"head": head or pass_head,
               "index": hashlib.sha256(index).hexdigest(), "files": len(entries)}
     if "AUTO_MERGE" in state["files"]:

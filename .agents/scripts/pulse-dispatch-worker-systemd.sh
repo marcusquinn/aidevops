@@ -253,7 +253,7 @@ _dlw_handle_sealed_candidate() {
 	if _dlw_sealed_head_rejected "$wt_path" "$wt_branch" "$repo_slug" "$issue_number"; then
 		return 0
 	fi
-	_dlw_sealed_hold_record "$repo_path" "$issue_number" "$repo_slug" "$_DLW_SEALED_REASON" "$sealed_snapshot" || true
+	_dlw_sealed_hold_record "$repo_path" "$issue_number" "$repo_slug" "$_DLW_SEALED_REASON" "$sealed_snapshot" "${_DLW_SEALED_HELPER_DETAIL:-}" || true
 	return 1
 }
 

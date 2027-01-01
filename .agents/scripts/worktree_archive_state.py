@@ -50,6 +50,16 @@ def intent_to_add_differs(root, index):
             != git(root, "diff", *options, "--ita-invisible-in-index"))
 
 
+def require_no_git_filters(root, paths):
+    """Refuse tracked paths carrying Git clean/smudge filters (including LFS)."""
+    if not paths:
+        return
+    attributes = git(root, "check-attr", "-z", "--stdin", "filter", data=b"\0".join(sorted(paths)) + b"\0")
+    fields = attributes.split(b"\0")
+    if any(value not in (b"unspecified", b"unset") for value in fields[2::3]):
+        raise ValueError("Git filters, including local LFS payloads, require separate preservation")
+
+
 def inventories(root, include_ignored=False, *, index=None, untracked=True):
     """Return (index, paths) after the Git-filter/LFS guard.
 
@@ -67,10 +77,7 @@ def inventories(root, include_ignored=False, *, index=None, untracked=True):
         if stage != b"0" or mode not in (b"100644", b"100755", b"120000"):
             raise ValueError("submodules or unmerged entries require separate preservation")
         paths.add(path)
-    attributes = git(root, "check-attr", "-z", "--stdin", "filter", data=b"\0".join(sorted(paths)) + b"\0") if paths else b""
-    fields = attributes.split(b"\0")
-    if any(value not in (b"unspecified", b"unset") for value in fields[2::3]):
-        raise ValueError("Git filters, including local LFS payloads, require separate preservation")
+    require_no_git_filters(root, paths)
     if not untracked:
         return index, sorted(paths)
     excludes = () if include_ignored else ("--exclude-standard",)

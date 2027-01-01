@@ -5,6 +5,9 @@
 # helper (including its fresh process/ownership checks); never force removal.
 # Also fences reuse of a candidate whose commits a closed PR rejected (GH#38355).
 
+_DLW_SEALED_HELPER_ERROR_REASON="guarded_retirement_helper_error"
+_DLW_SEALED_UNKNOWN_VALUE="${AIDEVOPS_UNKNOWN_VERSION:-unknown}"
+
 # GH#38355: a candidate whose committed head belongs to a PR closed without
 # merging (and with no open PR on its branch) holds rejected work. Resuming it
 # reopened the same draft and checkpointed again, stripping auto-dispatch.
@@ -132,46 +135,175 @@ _dlw_sealed_snapshot() {
 	return "${PIPESTATUS[1]}"
 }
 
+_dlw_sealed_hold_version() {
+	local version="" version_file="" module_dir=""
+	if declare -F aidevops_find_version >/dev/null 2>&1; then
+		version=$(aidevops_find_version 2>/dev/null || true)
+	fi
+	if [[ -z "$version" ]]; then
+		module_dir="${_DLW_SYSTEMD_MODULE_DIR:-${BASH_SOURCE[0]%/*}}"
+		for version_file in "${AIDEVOPS_VERSION_FILE:-}" "${module_dir}/../VERSION" "${module_dir}/../../VERSION"; do
+			[[ -n "$version_file" && -r "$version_file" ]] || continue
+			IFS= read -r version <"$version_file" || version=""
+			version="${version//[[:space:]]/}"
+			[[ -n "$version" ]] && break
+		done
+	fi
+	[[ "$version" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || version="$_DLW_SEALED_UNKNOWN_VALUE"
+	printf '%s\n' "$version"
+	return 0
+}
+
+# GH#43957: parse only allowlisted, path-free key=value tokens from
+# `[worker-lifecycle] retirement-refused ...` stderr. Classifies deterministic
+# helper/preservation failures separately from transient refusals (locks,
+# timeouts, live owners) so dispatch does not loop every 300s.
+# Args: $1 - stderr file path. Sets _DLW_SEALED_REASON and _DLW_SEALED_HELPER_DETAIL.
+_dlw_classify_retirement_refusal() {
+	local err_file="$1"
+	local line="" token="" key="" val="" summary=""
+	local status_val="" detail_val="" helper_reason_val="" reason_val=""
+	local -a tokens=()
+	_DLW_SEALED_REASON="guarded_retirement_refused"
+	_DLW_SEALED_HELPER_DETAIL=""
+	[[ -n "$err_file" && -s "$err_file" ]] || return 0
+	line=$(grep -m1 'retirement-refused' "$err_file" 2>/dev/null || true)
+	[[ -n "$line" ]] || return 0
+	line="${line#*retirement-refused}"
+	IFS=' ' read -r -a tokens <<<"$line"
+	for token in "${tokens[@]}"; do
+		[[ "$token" == *=* ]] || continue
+		key="${token%%=*}"
+		val="${token#*=}"
+		[[ "$val" =~ ^[A-Za-z0-9_.:-]{1,96}$ ]] || continue
+		case "$key" in
+		status) status_val="$val" ;;
+		detail) detail_val="$val" ;;
+		error | helper) ;;
+		helper_reason) helper_reason_val="$val" ;;
+		reason) reason_val="$val" ;;
+		*) continue ;;
+		esac
+		summary+="${summary:+ }${key}=${val}"
+	done
+	# Transient conditions keep the 300s retry hold.
+	case "${detail_val}|${reason_val}|${helper_reason_val}" in
+	*git-timeout* | *database-locked* | *live-owner* | *waiting-for-runs* | \
+		*runs-not-confirmed-ended* | *retry-required* | *contention*)
+		return 0
+		;;
+	esac
+	if [[ "$detail_val" == "unexpected-error" ||
+		"$helper_reason_val" == git_admin:* || "$reason_val" == git_admin:* ||
+		"$helper_reason_val" == untracked-payload-limit* || "$reason_val" == untracked-payload-limit* ||
+		("$status_val" == "held" && -n "$reason_val") ]]; then
+		_DLW_SEALED_REASON="$_DLW_SEALED_HELPER_ERROR_REASON"
+		_DLW_SEALED_HELPER_DETAIL="${summary:-detail=${detail_val:-unexpected-error}}"
+	fi
+	return 0
+}
+
+# GH#43957: post at most one sanitized, path-free notice on the issue when a
+# sealed generation cannot be retired due to a deterministic helper error.
+# Never emits raw stderr or local paths. Returns 0 when posted.
+_dlw_post_sealed_helper_error_notice() {
+	local issue="$1" repo="$2" helper_detail="$3" version="$4"
+	local body_file="" posted=1
+	[[ "${AIDEVOPS_SEALED_HELPER_NOTICE_ENABLED:-1}" != "0" ]] || return 1
+	[[ "$issue" =~ ^[0-9]+$ && "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+	[[ -n "$helper_detail" ]] || return 1
+	command -v gh >/dev/null 2>&1 || declare -F gh_issue_comment >/dev/null 2>&1 || return 1
+	body_file=$(mktemp "${TMPDIR:-/tmp}/dlw-sealed-notice.XXXXXX") || return 1
+	{
+		printf '<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->\n'
+		printf '<!-- sealed-retirement-helper-error -->\n'
+		printf '## Dispatch paused: sealed worktree retirement helper error\n\n'
+		printf "A sealed worktree for this issue could not be retired because the lifecycle helper failed (\`%s\`, aidevops \`%s\`). Automatic dispatch is holding this issue without posting claims until the worktree state changes or aidevops is updated.\n\n" \
+			"$helper_detail" "$version"
+		printf "Inspect runner \`pulse.log\` for \`worktree_reuse_sealed_generation issue=#%s\` and run \`worktree-helper.sh remove <worktree>\` locally to inspect or clear the worktree.\n" "$issue"
+		printf '<!-- ops:end -->\n'
+	} >"$body_file"
+	if declare -F gh_issue_comment >/dev/null 2>&1; then
+		gh_issue_comment "$issue" --repo "$repo" --body-file "$body_file" >/dev/null 2>&1 && posted=0
+	else
+		gh issue comment "$issue" --repo "$repo" --body-file "$body_file" >/dev/null 2>&1 && posted=0
+	fi
+	rm -f "$body_file"
+	return "$posted"
+}
+
 _dlw_sealed_hold_active() {
 	local repo_path="$1" issue="$2" repo="$3"
-	local file="" fingerprint="" saved="" stamp="" reason="" now=""
+	local file="" fingerprint="" saved="" stamp="" reason="" saved_version="" current_version="" now=""
 	_DLW_SEALED_HOLD_REASON=""
 	file=$(_dlw_sealed_hold_file "$issue" "$repo") || return 1
 	[[ -f "$file" ]] || return 1
-	IFS='|' read -r saved stamp reason < <(jq -er '[.fingerprint,.stamp,.reason] | join("|")' "$file" 2>/dev/null)
+	IFS='|' read -r saved stamp reason saved_version < <(jq -er '[.fingerprint,.stamp,.reason,(.version // "")] | join("|")' "$file" 2>/dev/null)
 	[[ "$stamp" =~ ^[0-9]+$ ]] || return 1
 	# Unavailable APIs/process evidence can recover without a Git change.
 	case "$reason" in
-	dirty|unpublished_commits)
+	dirty | unpublished_commits)
+		now=$(date +%s); [[ $((now - stamp)) -lt 86400 ]] || return 1 ;;
+	"$_DLW_SEALED_HELPER_ERROR_REASON")
+		# GH#43957: hold for 24h on deterministic helper errors, but wake
+		# immediately once aidevops updates to a newer version.
+		current_version=$(_dlw_sealed_hold_version)
+		if [[ -n "$saved_version" && "$saved_version" != "$_DLW_SEALED_UNKNOWN_VALUE" &&
+			"$current_version" != "$_DLW_SEALED_UNKNOWN_VALUE" && "$saved_version" != "$current_version" ]]; then
+			return 1
+		fi
 		now=$(date +%s); [[ $((now - stamp)) -lt 86400 ]] || return 1 ;;
 	*) now=$(date +%s); [[ $((now - stamp)) -lt 300 ]] || return 1 ;;
 	esac
 	fingerprint=$(_dlw_sealed_snapshot "$repo_path" "$issue" "$repo") || return 1
 	[[ "$fingerprint" == "$saved" ]] || return 1
 	# Report only a reason token from the same snapshot we validated (GH#43323).
-	[[ "$reason" =~ ^[a-z_]{1,64}$ ]] || reason="unknown"
+	[[ "$reason" =~ ^[a-z_]{1,64}$ ]] || reason="$_DLW_SEALED_UNKNOWN_VALUE"
 	_DLW_SEALED_HOLD_REASON="$reason"
 	return 0
 }
 
 _dlw_sealed_hold_record() {
-	local repo_path="$1" issue="$2" repo="$3" reason="$4" expected="$5"
-	local file="" fingerprint="" temporary="" unchanged=0
+	local repo_path="$1" issue="$2" repo="$3" reason="$4" expected="$5" helper_detail="${6:-${_DLW_SEALED_HELPER_DETAIL:-}}"
+	local file="" fingerprint="" temporary="" unchanged=0 version="" prev_notified="" notified_key="" target_key=""
 	file=$(_dlw_sealed_hold_file "$issue" "$repo") || return 1
 	fingerprint=$(_dlw_sealed_snapshot "$repo_path" "$issue" "$repo") || return 1
 	# Refusal evidence must describe this snapshot, not a state that changed
 	# between the dirt/ahead probe and persistence (which could hold an empty tree).
 	[[ -n "$expected" && "$fingerprint" == "$expected" ]] || return 1
-	if [[ -f "$file" ]] && jq -e --arg fingerprint "$fingerprint" --arg reason "$reason" \
-		'.fingerprint == $fingerprint and .reason == $reason' "$file" >/dev/null 2>&1; then
-		unchanged=1
+	version=$(_dlw_sealed_hold_version)
+	if [[ "$reason" != "$_DLW_SEALED_HELPER_ERROR_REASON" ]]; then
+		helper_detail=""
+	fi
+	if [[ -f "$file" ]]; then
+		prev_notified=$(jq -r '.notified_key // ""' "$file" 2>/dev/null || true)
+		if jq -e --arg fingerprint "$fingerprint" --arg reason "$reason" --arg version "$version" --arg detail "$helper_detail" \
+			'.fingerprint == $fingerprint and .reason == $reason and (.version // "") == $version and (.helper_detail // "") == $detail' \
+			"$file" >/dev/null 2>&1; then
+			unchanged=1
+		fi
+	fi
+	notified_key="$prev_notified"
+	if [[ "$reason" == "$_DLW_SEALED_HELPER_ERROR_REASON" && -n "$helper_detail" ]]; then
+		target_key="${fingerprint}|${helper_detail}|${version}"
+		if [[ "$prev_notified" != "$target_key" ]]; then
+			if _dlw_post_sealed_helper_error_notice "$issue" "$repo" "$helper_detail" "$version"; then
+				notified_key="$target_key"
+			fi
+		fi
 	fi
 	mkdir -p "${file%/*}" || return 1
 	temporary=$(mktemp "${file}.XXXXXX") || return 1
 	jq -cn --arg fingerprint "$fingerprint" --arg reason "$reason" --argjson stamp "$(date +%s)" \
-		'{fingerprint:$fingerprint,reason:$reason,stamp:$stamp}' >"$temporary" && mv "$temporary" "$file" || return 1
+		--arg version "$version" --arg helper_detail "$helper_detail" --arg notified_key "$notified_key" \
+		'{fingerprint:$fingerprint,reason:$reason,stamp:$stamp,version:$version,helper_detail:$helper_detail,notified_key:$notified_key}' \
+		>"$temporary" && mv "$temporary" "$file" || return 1
 	if [[ "$unchanged" == 0 ]]; then
-		echo "[dispatch_worker_launch] worktree_reuse_sealed_generation issue=#${issue} path_class=sealed_issue_generation reason=${reason} action=hold_until_state_changes no_wave_slot_spent=true" >>"${LOGFILE:-/dev/null}"
+		if [[ "$reason" == "$_DLW_SEALED_HELPER_ERROR_REASON" && -n "$helper_detail" ]]; then
+			echo "[dispatch_worker_launch] worktree_reuse_sealed_generation issue=#${issue} path_class=sealed_issue_generation reason=${reason} detail='${helper_detail}' action=hold_until_state_or_version_changes no_wave_slot_spent=true" >>"${LOGFILE:-/dev/null}"
+		else
+			echo "[dispatch_worker_launch] worktree_reuse_sealed_generation issue=#${issue} path_class=sealed_issue_generation reason=${reason} action=hold_until_state_changes no_wave_slot_spent=true" >>"${LOGFILE:-/dev/null}"
+		fi
 	fi
 	return 0
 }
@@ -404,10 +536,23 @@ print("open_pr" if matches_open_pull_request(open_pull_requests(repo), head, bra
 		[[ -z "$_DLW_NESTED_TRASH" ]] || return 1
 	fi
 	_DLW_SEALED_REASON="guarded_retirement_refused"
-	output=$("${SCRIPT_DIR}/worktree-helper.sh" remove "$path" 2>/dev/null) || return 1
+	_DLW_SEALED_HELPER_DETAIL=""
+	local err_file="" remove_rc=0
+	err_file=$(mktemp "${TMPDIR:-/tmp}/dlw-retire-err.XXXXXX") || return 1
+	output=$("${SCRIPT_DIR}/worktree-helper.sh" remove "$path" 2>"$err_file") || remove_rc=$?
+	if [[ "$remove_rc" -ne 0 ]]; then
+		_dlw_classify_retirement_refusal "$err_file"
+		rm -f "$err_file"
+		return 1
+	fi
 	# Exit zero alone is not proof: require the guarded retirement receipt and
 	# disappearance of the source before allowing a parallel fresh generation.
-	[[ ! -e "$path" ]] && jq -e '.status == "retired"' <<<"$output" >/dev/null || return 1
+	if [[ -e "$path" ]] || ! jq -e '.status == "retired"' <<<"$output" >/dev/null 2>&1; then
+		_dlw_classify_retirement_refusal "$err_file"
+		rm -f "$err_file"
+		return 1
+	fi
+	rm -f "$err_file"
 	if [[ "$merged_head" == 1 ]]; then
 		echo "[dispatch_worker_launch] worktree_reuse_sealed_generation path_class=sealed_issue_generation reason=retired_merged_head action=retired no_wave_slot_spent=true" >>"${LOGFILE:-/dev/null}"
 	fi

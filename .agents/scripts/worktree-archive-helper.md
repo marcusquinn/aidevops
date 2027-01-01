@@ -412,7 +412,7 @@ Location-dependent `core.worktree` and config includes are rejected with
 in an independent restore. Private symbolic refs targeting unrelated shared refs
 fail with `git_admin:external_symbolic_ref:REF`; targets within the private ref
 namespaces or the original HEAD branch are supported.
-Special index flags, unmerged entries, submodules and filters remain unsupported.
+Special index flags, unmerged entries, filters, and submodules with local work remain unsupported (`git-only` archival admits `160000` gitlinks only when every submodule is uninitialized/empty or checked out at its recorded commit with a clean tree and published history; `preserve-v1`, pending merges, and gitlink deletions stay refused).
 This option can combine with `--include-ignored`; it does not enable that policy
 implicitly. No-flag archives keep their existing representation, and manifests
 without `git_admin_policy` retain their existing verify/restore behavior.

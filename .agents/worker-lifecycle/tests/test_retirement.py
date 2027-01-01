@@ -1095,3 +1095,60 @@ class RetirementContract(RetirementFixtures):
         GenerationEnrollment(self.store).resolve(self.target, create=True)
         self.assertEqual(self.retire()["status"], "coverage-gap")
         self.assertTrue(self.target.exists())
+
+    def _add_fixture_submodule(self):
+        sub_remote = self.root / "sub-remote.git"
+        sub_remote.mkdir()
+        retirement._git("init", "--bare", "-q", "--initial-branch=main", str(sub_remote))
+        sub_seed = self.root / "sub-seed"
+        sub_seed.mkdir()
+        retirement._git("init", "-q", "--initial-branch=main", str(sub_seed))
+        (sub_seed / "lib.txt").write_text("v1\n")
+        retirement._git("-C", str(sub_seed), "add", "lib.txt")
+        retirement._git("-C", str(sub_seed), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid",
+                        "commit", "-qm", "sub v1")
+        retirement._git("-C", str(sub_seed), "remote", "add", "origin", str(sub_remote))
+        retirement._git("-C", str(sub_seed), "push", "-q", "-u", "origin", "main")
+        sha1 = retirement._git("-C", str(sub_seed), "rev-parse", "HEAD")
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                 str(sub_remote), "libs/sub")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-qm", "add submodule")
+        return sha1
+
+    def test_retires_uninitialized_and_clean_submodules_and_holds_dirty(self):
+        """GH#43957: clean/uninitialized submodules retire; local submodule work holds by name."""
+        sha1 = self._add_fixture_submodule()
+        # 1. Uninitialized submodule retires cleanly and pins its 160000 gitlink in the WIP ref.
+        self.create()
+        result = self.retire()
+        self.assertEqual(result["status"], "retired")
+        self.assertFalse(self.target.exists())
+        ls_tree = self.git("ls-tree", result["wip_sha"], "libs/sub")
+        self.assertIn(f"160000 commit {sha1}\tlibs/sub", ls_tree)
+
+        # 2. Initialized clean submodule at the recorded commit retires cleanly.
+        self.target = self.root / "worktree-sub-clean"
+        del self.generation
+        self.create()
+        retirement._git("-C", str(self.target), "-c", "protocol.file.allow=always",
+                        "submodule", "update", "--init", "-q")
+        result_clean = self.retire()
+        self.assertEqual(result_clean["status"], "retired")
+        self.assertFalse(self.target.exists())
+
+        # 3. Submodule with local work refuses with a named `git_admin:submodule_*` hold.
+        self.target = self.root / "worktree-sub-dirty"
+        del self.generation
+        self.create()
+        retirement._git("-C", str(self.target), "-c", "protocol.file.allow=always",
+                        "submodule", "update", "--init", "-q")
+        (self.target / "libs/sub/lib.txt").write_text("local submodule change\n")
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            self.retire()
+        details = cleanup_failure.failure_details(caught.exception)
+        self.assertEqual(details["reason"], "git_admin:submodule_dirty")
+        row = cleanup_failure.failure_result(self.generation, details)
+        self.assertEqual(row["status"], "held")
+        self.assertTrue(self.target.exists())

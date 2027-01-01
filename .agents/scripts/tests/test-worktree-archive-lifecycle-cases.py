@@ -35,6 +35,7 @@ from worktree_archive_canonical_cases import CanonicalCases, hermetic_helper_pat
 from worktree_archive_administration_cases import AdministrationCases
 from worktree_archive_metadata_cases import MetadataCases
 from worktree_archive_prune_cases import PruneCases
+from worktree_archive_submodule_cases import SubmoduleCases
 from worktree_archive_unregistered_cases import UnregisteredCases
 
 HELPER = Path(__file__).resolve().parents[1] / "worktree-archive-helper.sh"
@@ -56,7 +57,7 @@ FIXTURE_GIT_ENV = dict(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GI
 FIXTURE_GIT = native_git.real_git()
 
 
-class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, MergeCases,
+class LifecycleCases(UnregisteredCases, AdministrationCases, SubmoduleCases, CanonicalCases, MergeCases,
                      ProducerCases, OwnerPruneCases, PartialCases, MetadataCases, PruneCases):
     @classmethod
     def setUpClass(cls):
