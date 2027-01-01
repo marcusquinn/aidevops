@@ -10,6 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.502] - 2027-01-01
+
+### Added
+
+- expand opt-in Blood Browser wrapper with extraction flags, Docker sandbox and Playwright path (#43953)
+
+### Changed
+
+- Tests: guard single red suite signature in scheduled miner output (#43958)
+
+### Fixed
+
+- preserve locked-issue continuity across authorized needs-simplification label toggles (#43963)
+- support clean submodule gitlinks and bound sealed-retirement helper errors (#43962)
+- skip sourced gh-wrapper writes module when run standalone (#43951)
+- bound stale-check pagination, reuse comment pages, and time sub-stages (GH#43948) (#43949)
+
 ## [3.39.501] - 2027-01-01
 
 ### Changed
