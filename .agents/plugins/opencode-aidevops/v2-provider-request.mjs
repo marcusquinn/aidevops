@@ -4,17 +4,20 @@
 import { isCodexBackendRequest, transformOpenAIRequestBody } from "./openai-codex-request.mjs";
 import { addBetaQueryParam, buildRequestHeaders, transformRequestBody } from "./provider-auth-request.mjs";
 import { poolAccountKey } from "./oauth-pool.mjs";
-import { notifyUnavailableSeat, POOL_MARKER } from "./v2-provider-cooldown.mjs";
+import { isPoolManagedCredential, notifyUnavailableSeat, POOL_MARKER } from "./v2-provider-cooldown.mjs";
 
 const CODEX_RESPONSES = "https://chatgpt.com/backend-api/codex/responses";
 export { POOL_MARKER };
 
 // GH#42731: without a native ChatGPT credential the host builds a Platform
-// request. Only our activation marker authorizes switching that request to OAuth.
+// request. Only our activation marker (or an inherited V1 oauth-pool token,
+// GH#43943) authorizes switching that request to OAuth.
 function pooledOpenAIRequest(request) {
   const url = new URL(request.url);
   if (url.origin === "https://chatgpt.com" && isCodexBackendRequest(request)) return true;
-  if (request.headers.get("authorization") !== `Bearer ${POOL_MARKER}`) return false;
+  const auth = request.headers.get("authorization");
+  const bearer = auth?.startsWith("Bearer ") ? auth.slice(7) : null;
+  if (!isPoolManagedCredential("openai", bearer)) return false;
   if (url.origin !== "https://api.openai.com" || url.pathname !== "/v1/responses" || request.method !== "POST") {
     throw new Error("[aidevops] Unsupported OpenAI OAuth pool destination");
   }

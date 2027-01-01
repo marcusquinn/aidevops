@@ -72,12 +72,13 @@ TRUSTED_PLAINTEXT_PATTERNS = (
         re.I,
     ),
     re.compile(
-        r"^timestamp=.*\blevel=error\b.*(?:\bproviderid=|\bprovider\.quota\b|\bai\.error\.quotaexceeded\b)",
+        r"^timestamp=.*\blevel=error\b.*(?:\bproviderid=|\bprovider\.(?:quota|auth)\b|\bai\.error\.quotaexceeded\b)",
         re.I,
     ),
     re.compile(r"^forbidden: request was blocked by a gateway or proxy\.?", re.I),
     _MODEL_NOT_FOUND_LINE_RE,
     re.compile(r"^(?:error:\s*)?providermodelnotfounderror(?::|\s|$)", re.I),
+    re.compile(r"^(?:error:\s*)?provider\.auth(?::|\s|$)", re.I),
 )
 
 

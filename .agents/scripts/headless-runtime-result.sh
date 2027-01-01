@@ -573,11 +573,20 @@ _handle_run_result_success_output() {
 	return 0
 }
 
+_run_result_is_provider_account_failure() {
+	case "${1:-}" in
+	auth_error | access_denied | quota_exceeded | rate_limit | model_unavailable)
+		return 0
+		;;
+	esac
+	return 1
+}
+
 # Classify exit 124. Sets failure_reason and optional _run_result_handled_exit.
 _classify_watchdog_run_result() {
 	classify_failure_reason "$output_file" >/dev/null
 	failure_reason="$_failure_reason"
-	if [[ "$failure_reason" == "$_RUN_RESULT_RATE_LIMIT" || "$failure_reason" == "quota_exceeded" ]]; then
+	if _run_result_is_provider_account_failure "$failure_reason"; then
 		print_warning "$selected_model watchdog saw provider/${failure_reason} marker — classifying as ${failure_reason} for rotation"
 		return 0
 	fi
@@ -639,7 +648,10 @@ _classify_signal_run_result() {
 		_run_result_handled_exit=83
 		return 0
 	fi
-	if [[ "${exit_code:-}" == "137" && "$activity_detected" == "1" ]]; then
+	classify_failure_reason "$output_file" "${exit_code:-}" >/dev/null
+	failure_reason="$_failure_reason"
+	if [[ "${exit_code:-}" == "137" && "$activity_detected" == "1" ]] &&
+		! _run_result_is_provider_account_failure "$failure_reason"; then
 		local signal_session=""
 		signal_session=$(extract_session_id_from_output "$output_file")
 		if [[ "$role" != "$_RUN_RESULT_ROLE_PULSE" && -n "$signal_session" ]]; then
@@ -655,8 +667,6 @@ _classify_signal_run_result() {
 		_run_result_handled_exit=78
 		return 0
 	fi
-	classify_failure_reason "$output_file" "${exit_code:-}" >/dev/null
-	failure_reason="$_failure_reason"
 	return 0
 }
 
@@ -673,6 +683,7 @@ _copy_run_failure_classification() {
 # Route interruptions with durable session evidence to dedicated continuations.
 _handle_transient_run_result() {
 	if _run_result_is_issue_worker &&
+		! _run_result_is_provider_account_failure "$failure_reason" &&
 		runtime_signal_terminated_candidate "$output_file" "$exit_code" "$activity_detected"; then
 		if [[ -n "$discovered_session" ]]; then
 			_store_headless_session_if_allowed "$provider" "$session_key" "$discovered_session" "$selected_model" "$role"
@@ -690,7 +701,7 @@ _handle_transient_run_result() {
 	if _run_result_is_issue_worker &&
 		service_interruption_continue_candidate \
 			"$failure_reason" "$exit_code" "$activity_detected" "$discovered_session" \
-			"${_failure_provider_error_type:-}"; then
+			"${_failure_provider_error_type:-}" "$output_file"; then
 		if [[ -n "$discovered_session" ]]; then
 			_store_headless_session_if_allowed "$provider" "$session_key" "$discovered_session" "$selected_model" "$role"
 		fi

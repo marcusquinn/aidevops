@@ -779,6 +779,7 @@ _finish_run_attempt_result() {
 	else
 		duration_ms=0
 	fi
+	_run_attempt_duration_s=$((duration_ms / 1000))
 	_stop_run_attempt_resource_sampler "${_run_result_label:-failed}"
 	local metric_result_label="${_run_result_label:-failed}"
 	if ! _headless_run_is_ephemeral "$role"; then

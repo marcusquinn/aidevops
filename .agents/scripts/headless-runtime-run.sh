@@ -561,11 +561,39 @@ _handle_cmd_run_continuation_attempt() {
 	return 0
 }
 
+# Handle bounded continuations for signal-terminated runs (SIGTERM/SIGKILL)
+# without counting them as watchdog stalls or recording watchdog_stall_killed (GH#43943).
+_handle_cmd_run_signal_attempt() {
+	_session_signal_count=$((_session_signal_count + 1))
+	if [[ "$_session_signal_count" -gt "$_stall_continue_max" ]]; then
+		local signal_exit=143
+		[[ "${_run_result_label:-}" == "signal_killed_continue" ]] && signal_exit=137
+		print_warning "Signal interruption cap exceeded (${_run_result_label}, signals=${_session_signal_count}/${_stall_continue_max}) — recording ${_run_result_label} failure"
+		_run_failure_reason="${_run_failure_reason:-$_run_result_label}"
+		append_runtime_metric "$role" "$session_key" "$selected_model" "$(extract_provider "$selected_model")" \
+			"$_run_result_label" "$signal_exit" "$_run_failure_reason" "1" "$((_attempt_elapsed_s * 1000))"
+		_cmd_run_finish "$session_key" "$_HRW_STATUS_FAIL"
+		_cmd_run_disposition="$_CMD_RUN_DISPOSITION_RETURN"
+		_cmd_run_return_status=1
+		return 0
+	fi
+	if [[ "$signal_continue_count" -lt "$max_watchdog_continue_retries" ]]; then
+		signal_continue_count=$((signal_continue_count + 1))
+		routing_reason="signal_retry"
+		print_warning "Signal interruption (${_run_result_label}) with activity — resuming session (attempt ${signal_continue_count}/${max_watchdog_continue_retries}, session signals=${_session_signal_count}/${_stall_continue_max})"
+		prompt="Your previous connection dropped mid-session and the process was restarted. All your prior work (worktree, file changes, commits) is still on disk. Resume where you left off — check git status, your todo list, and continue through to completion. Do not restart from scratch. Do not stop until the outcome is FULL_LOOP_COMPLETE or BLOCKED with evidence."
+		_cmd_run_disposition="$_CMD_RUN_DISPOSITION_CONTINUE"
+		return 0
+	fi
+	print_warning "Exhausted ${max_watchdog_continue_retries} signal continuation retries — falling through to provider rotation (session signals=${_session_signal_count}/${_stall_continue_max})"
+	return 0
+}
+
 # Handle watchdog hard kills, session caps, and bounded stall continuations.
 _handle_cmd_run_watchdog_attempt() {
 	if [[ "$attempt_exit" -eq 79 ]]; then
 		_session_stall_count=$((_session_stall_count + 1))
-		_session_stall_cumulative_s=$((_session_stall_cumulative_s + _stall_timeout_s))
+		_session_stall_cumulative_s=$((_session_stall_cumulative_s + _attempt_elapsed_s))
 		print_warning "Watchdog hard-kill — recording watchdog_stall_killed (per-attempt elapsed cap, slot freed for re-dispatch)"
 		local ledger_fail="$_HRW_STATUS_FAIL"
 		_cmd_run_finish "$session_key" "$ledger_fail"
@@ -581,11 +609,17 @@ _handle_cmd_run_watchdog_attempt() {
 		_cmd_run_return_status=0
 		return 0
 	fi
+	case "${_run_result_label:-}" in
+	signal_terminated_continue | signal_killed_continue)
+		_handle_cmd_run_signal_attempt
+		return 0
+		;;
+	esac
 	if [[ "${_run_failure_reason:-}" == "startup_no_model_activity" ]]; then
 		record_startup_no_model_feedback "$selected_model"
 	fi
 	_session_stall_count=$((_session_stall_count + 1))
-	_session_stall_cumulative_s=$((_session_stall_cumulative_s + _stall_timeout_s))
+	_session_stall_cumulative_s=$((_session_stall_cumulative_s + _attempt_elapsed_s))
 	if _stall_session_cap_exceeded "$_session_stall_count" "$_session_stall_cumulative_s" \
 		"$_stall_continue_max" "$_stall_cumulative_max_s"; then
 		print_warning "Watchdog stall cap exceeded (stalls=${_session_stall_count}/${_stall_continue_max}, cumulative=${_session_stall_cumulative_s}s/${_stall_cumulative_max_s}s) — recording watchdog_stall_killed"
@@ -614,7 +648,7 @@ _handle_cmd_run_watchdog_attempt() {
 # Execute bounded attempts and route each result through focused policies.
 _cmd_run_attempt_loop() {
 	local max_continuation_retries="${HEADLESS_CONTINUATION_MAX_RETRIES:-10}" continuation_count=0
-	local max_watchdog_continue_retries="${HEADLESS_WATCHDOG_CONTINUE_MAX_RETRIES:-2}" watchdog_continue_count=0
+	local max_watchdog_continue_retries="${HEADLESS_WATCHDOG_CONTINUE_MAX_RETRIES:-2}" watchdog_continue_count=0 signal_continue_count=0
 	local max_service_interruption_continue_retries="${HEADLESS_SERVICE_INTERRUPTION_CONTINUE_MAX_RETRIES:-2}" service_interruption_continue_count=0
 	local max_brief_recovery_retries="${HEADLESS_BRIEF_RECOVERY_MAX_RETRIES:-1}" brief_recovery_count=0
 	local integration_recovery_count=0
@@ -622,13 +656,12 @@ _cmd_run_attempt_loop() {
 		max_continuation_retries=0 max_watchdog_continue_retries=0
 		max_service_interruption_continue_retries=0 max_brief_recovery_retries=0
 	fi
-	local _stall_timeout_s="${HEADLESS_ACTIVITY_TIMEOUT_SECONDS:-600}"
-	[[ "$_stall_timeout_s" =~ ^[0-9]+$ ]] || _stall_timeout_s=600
 	local _stall_continue_max="${WORKER_STALL_CONTINUE_MAX:-3}"
 	[[ "$_stall_continue_max" =~ ^[0-9]+$ ]] || _stall_continue_max=3
 	local _stall_cumulative_max_s="${WORKER_STALL_CUMULATIVE_MAX_S:-1800}"
 	[[ "$_stall_cumulative_max_s" =~ ^[0-9]+$ ]] || _stall_cumulative_max_s=1800
-	local _session_stall_count=0 _session_stall_cumulative_s=0
+	local _session_stall_count=0 _session_stall_cumulative_s=0 _session_signal_count=0
+	local _run_attempt_duration_s="" _attempt_elapsed_s=0
 	local attempt=1 max_attempts=3
 	if _headless_run_is_ephemeral "$role"; then
 		max_attempts=1
@@ -651,13 +684,19 @@ _cmd_run_attempt_loop() {
 		export AIDEVOPS_ROUTING_ESCALATED="$routing_escalated"
 		export AIDEVOPS_ROUTING_VARIANT="$variant_override"
 		export AIDEVOPS_ROUTING_MODEL="$selected_model"
-		_run_failure_reason="" _run_should_retry=0 _run_result_label="failed" _run_activity_detected="0"
-		local attempt_exit=0
+		_run_failure_reason="" _run_should_retry=0 _run_result_label="failed" _run_activity_detected="0" _run_attempt_duration_s=""
+		local attempt_exit=0 _attempt_start_s="$SECONDS"
 		if _execute_run_attempt "$role" "$session_key" "$work_dir" "$title" "$prompt" \
 			"$selected_model" "$variant_override" "$agent_name" "${extra_args[@]+"${extra_args[@]}"}"; then
 			attempt_exit=0
 		else
 			attempt_exit=$?
+		fi
+		if [[ "${_run_attempt_duration_s:-}" =~ ^[0-9]+$ ]]; then
+			_attempt_elapsed_s="$_run_attempt_duration_s"
+		else
+			_attempt_elapsed_s=$((SECONDS - _attempt_start_s))
+			[[ "$_attempt_elapsed_s" -ge 0 ]] || _attempt_elapsed_s=0
 		fi
 		# GH#37597: process-scoped proof that a runtime attempt already ran with
 		# activity, read by the EXIT trap's runner-health attribution.

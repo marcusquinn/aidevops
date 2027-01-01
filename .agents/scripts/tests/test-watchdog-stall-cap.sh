@@ -317,6 +317,130 @@ test_cmd_run_does_not_duplicate_exit_79_metric() {
 	return 0
 }
 
+test_cmd_run_cumulative_cap_uses_actual_elapsed_seconds() {
+	local _metric_result=""
+	local _finish_status=""
+	local _execute_calls=0
+
+	_execute_run_attempt() {
+		_execute_calls=$((_execute_calls + 1))
+		_run_activity_detected="1"
+		_run_should_retry=0
+		if [[ "$_execute_calls" -le 3 ]]; then
+			_run_result_label="watchdog_stall_continue"
+			_run_failure_reason="watchdog_stall_continue"
+			_run_attempt_duration_s=20
+			return 78
+		fi
+		_run_result_label="success"
+		_run_failure_reason=""
+		_run_attempt_duration_s=10
+		return 0
+	}
+	_worker_external_terminal_complete() { return 1; }
+	append_runtime_metric() { _metric_result="${5:-}"; return 0; }
+	_cmd_run_prepare() { return 0; }
+	_cmd_run_finish() { _finish_status="${2:-}"; return 0; }
+	choose_model() { echo "anthropic/claude-sonnet-5-5"; return 0; }
+	_enforce_opencode_version_pin() { return 0; }
+	_run_canary_test() { return 0; }
+	append_worker_headless_contract() { printf '%s' "$1"; return 0; }
+	resolve_headless_variant() { echo "default"; return 0; }
+	extract_provider() { echo "anthropic"; return 0; }
+	_cmd_run_prepare_retry() { cmd_run_action="retry"; return 0; }
+
+	export WORKER_STALL_CONTINUE_MAX=10
+	export WORKER_STALL_CUMULATIVE_MAX_S=1800
+	export HEADLESS_WATCHDOG_CONTINUE_MAX_RETRIES=5
+	export HEADLESS_ACTIVITY_TIMEOUT_SECONDS=600
+	export AIDEVOPS_HEADLESS_APPEND_CONTRACT=0
+
+	local cmd_exit=0
+	cmd_run --role worker --session-key "test-actual-elapsed" \
+		--dir "/tmp" --title "test" --prompt "test prompt" 2>/dev/null || cmd_exit=$?
+	if [[ "$cmd_exit" -eq 0 && "$_execute_calls" -eq 4 && "$_metric_result" != "watchdog_stall_killed" ]]; then
+		print_result "short 20s attempts do not trip 1800s cumulative stall cap (GH#43943)" 0
+	else
+		print_result "short 20s attempts do not trip 1800s cumulative stall cap (GH#43943)" 1 \
+			"cmd_exit=${cmd_exit} calls=${_execute_calls} metric=${_metric_result:-<empty>}"
+	fi
+
+	# Now verify real 600s stalls DO trip the 1800s cumulative cap on the 3rd stall.
+	_metric_result=""
+	_finish_status=""
+	_execute_calls=0
+	_execute_run_attempt() {
+		_execute_calls=$((_execute_calls + 1))
+		_run_result_label="watchdog_stall_continue"
+		_run_failure_reason="watchdog_stall_continue"
+		_run_activity_detected="1"
+		_run_should_retry=0
+		_run_attempt_duration_s=600
+		return 78
+	}
+	cmd_exit=0
+	cmd_run --role worker --session-key "test-real-cumulative-cap" \
+		--dir "/tmp" --title "test" --prompt "test prompt" 2>/dev/null || cmd_exit=$?
+	if [[ "$cmd_exit" -eq 1 && "$_execute_calls" -eq 3 && "$_metric_result" == "watchdog_stall_killed" ]]; then
+		print_result "real 600s stalls trip 1800s cumulative cap after 3 stalls (GH#43943)" 0
+	else
+		print_result "real 600s stalls trip 1800s cumulative cap after 3 stalls (GH#43943)" 1 \
+			"cmd_exit=${cmd_exit} calls=${_execute_calls} metric=${_metric_result:-<empty>}"
+	fi
+	return 0
+}
+
+test_cmd_run_signal_continue_never_records_watchdog_stall_killed() {
+	local _metric_result=""
+	local _finish_status=""
+	local _captured_release_reason=""
+	local _execute_calls=0
+
+	_execute_run_attempt() {
+		_execute_calls=$((_execute_calls + 1))
+		_run_result_label="signal_terminated_continue"
+		_run_failure_reason="signal_terminated_continue"
+		_run_activity_detected="1"
+		_run_should_retry=0
+		_run_attempt_duration_s=20
+		return 78
+	}
+	_worker_external_terminal_complete() { return 1; }
+	append_runtime_metric() { _metric_result="${5:-}"; return 0; }
+	_cmd_run_prepare() { return 0; }
+	_cmd_run_finish() {
+		_finish_status="${2:-}"
+		_captured_release_reason=$(_hrw_failed_run_release_reason)
+		return 0
+	}
+	choose_model() { echo "anthropic/claude-sonnet-5-5"; return 0; }
+	_enforce_opencode_version_pin() { return 0; }
+	_run_canary_test() { return 0; }
+	append_worker_headless_contract() { printf '%s' "$1"; return 0; }
+	resolve_headless_variant() { echo "default"; return 0; }
+	extract_provider() { echo "anthropic"; return 0; }
+	_cmd_run_prepare_retry() { cmd_run_action="retry"; return 0; }
+
+	export WORKER_STALL_CONTINUE_MAX=2
+	export WORKER_STALL_CUMULATIVE_MAX_S=1800
+	export HEADLESS_WATCHDOG_CONTINUE_MAX_RETRIES=1
+	export AIDEVOPS_HEADLESS_APPEND_CONTRACT=0
+
+	local cmd_exit=0
+	cmd_run --role worker --session-key "test-signal-cap" \
+		--dir "/tmp" --title "test" --prompt "test prompt" 2>/dev/null || cmd_exit=$?
+
+	if [[ "$cmd_exit" -eq 1 && "$_execute_calls" -eq 3 &&
+		"$_metric_result" == "signal_terminated_continue" &&
+		"$_captured_release_reason" == "worker_failed" ]]; then
+		print_result "signal continuation cap preserves signal reason instead of watchdog_stall_killed (GH#43943)" 0
+	else
+		print_result "signal continuation cap preserves signal reason instead of watchdog_stall_killed (GH#43943)" 1 \
+			"cmd_exit=${cmd_exit} calls=${_execute_calls} metric=${_metric_result:-<empty>} release=${_captured_release_reason:-<empty>}"
+	fi
+	return 0
+}
+
 main() {
 	setup_test_env
 
@@ -333,6 +457,8 @@ main() {
 	test_cmd_run_finishes_confirmed_terminal_worker_before_continuation
 	test_cmd_run_kills_after_stall_cap
 	test_cmd_run_does_not_duplicate_exit_79_metric
+	test_cmd_run_cumulative_cap_uses_actual_elapsed_seconds
+	test_cmd_run_signal_continue_never_records_watchdog_stall_killed
 
 	teardown_test_env
 

@@ -112,7 +112,7 @@ get_auth_signature() {
 		auth_material="${auth_material}|status=${auth_status}|mtime=${auth_mtime}"
 		;;
 	openai)
-		if [[ -n "${OPENAI_API_KEY:-}" ]]; then
+		if [[ -n "${OPENAI_API_KEY:-}" && "${AIDEVOPS_OPENAI_API_KEY_SOURCE:-}" != "$_HRP_OAUTH_POOL_KEY_SOURCE" ]]; then
 			auth_material="${auth_material}|env=$(sha256_text "$OPENAI_API_KEY")"
 		else
 			# OpenAI can also be authenticated via OpenCode OAuth (no direct API key needed).

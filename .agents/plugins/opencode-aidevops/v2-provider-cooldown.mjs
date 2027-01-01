@@ -5,7 +5,35 @@ import { poolAccountKey, poolAccountLabel } from "./oauth-pool.mjs";
 
 export const POOL_MARKER = "aidevops-oauth-pool";
 export const MAX_COOLDOWN_WAIT_MS = 15_000;
+export const PROVIDER_ACTIVATION_ENV = {
+  anthropic: ["ANTHROPIC_API_KEY", "AIDEVOPS_ANTHROPIC_API_KEY_SOURCE"],
+  openai: ["OPENAI_API_KEY", "AIDEVOPS_OPENAI_API_KEY_SOURCE"],
+  xai: ["XAI_API_KEY", "AIDEVOPS_XAI_API_KEY_SOURCE"],
+};
 const PROVIDER_TITLES = { anthropic: "Anthropic", openai: "OpenAI", xai: "xAI" };
+const inheritedPoolTokens = new Map();
+
+/** Remember a V1 oauth-pool token overwritten during V2 activation (GH#43943). */
+export function recordInheritedPoolToken(provider, token) {
+  if (!token || token === POOL_MARKER) return;
+  let tokens = inheritedPoolTokens.get(provider);
+  if (!tokens) {
+    tokens = new Set();
+    inheritedPoolTokens.set(provider, tokens);
+  }
+  tokens.add(token);
+}
+
+/** True when credential is our pool sentinel or an inherited V1 oauth-pool token. */
+export function isPoolManagedCredential(provider, credential) {
+  if (!credential) return false;
+  if (credential === POOL_MARKER) return true;
+  const vars = PROVIDER_ACTIVATION_ENV[provider];
+  if (vars && process.env[vars[1]] === "oauth-pool" && process.env[vars[0]] === credential) {
+    return true;
+  }
+  return Boolean(inheritedPoolTokens.get(provider)?.has(credential));
+}
 
 /** Abort-aware sleep used for bounded short-cooldown recovery in V2 hooks. */
 export function waitWithAbort(ms, signal) {
@@ -42,13 +70,14 @@ export function earliestRecoverableCooldown(accounts, now) {
 /** True when the request already carries an explicit non-sentinel API credential. */
 export function isExplicitStaticRequest(provider, request, hasStaticXAI = false) {
   const auth = request.headers.get("authorization");
+  const bearer = auth?.startsWith("Bearer ") ? auth.slice(7) : null;
   if (provider === "anthropic") {
     const apiKey = request.headers.get("x-api-key");
-    if (apiKey && apiKey !== POOL_MARKER) return true;
-    return Boolean(auth && auth !== `Bearer ${POOL_MARKER}`);
+    if (apiKey && !isPoolManagedCredential("anthropic", apiKey)) return true;
+    return Boolean(auth && !isPoolManagedCredential("anthropic", bearer));
   }
   if (provider === "xai") {
-    return hasStaticXAI || Boolean(auth && auth !== `Bearer ${POOL_MARKER}`);
+    return hasStaticXAI || Boolean(auth && !isPoolManagedCredential("xai", bearer));
   }
   return false;
 }

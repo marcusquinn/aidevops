@@ -160,6 +160,8 @@ def classify_plaintext(text):
     elif re.search(r"\b(500|502|503|504)\b", text) or any(token in text for token in ("server_error", "internal server error", "service unavailable", "bad gateway", "gateway timeout", "connection refused", "connection reset", "overloaded")):
         status = next((code for code, words in SERVER_STATUS_WORDS if any(word in text for word in words)), "500")
         result = "provider_error", "server_error", status, "trusted_server_error|5xx|connection_failure|overloaded"
+    elif any(token in text for token in ("provider.auth", "invalid x-api-key")):
+        result = "auth_error", "auth_error", "401", "trusted_auth_error|401|invalid_api_key"
     elif re.search(r"\b401\b", text) or any(token in text for token in (
         "unauthorized", "invalid api key", "authentication failed", "token refresh failed",
         "invalid_grant", "invalid refresh token",
