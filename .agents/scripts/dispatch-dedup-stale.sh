@@ -31,6 +31,13 @@ _DDS_KIND_LINKED_AMBIGUOUS="linked_ambiguous"
 _DDS_KIND_DRAFT_SET="draft_checkpoint_set"
 _DDS_CLOSING_REFERENCE_PAGE_SIZE=100
 STALE_RECOVERY_OPEN_PR_SCAN_LIMIT="${STALE_RECOVERY_OPEN_PR_SCAN_LIMIT:-1000}"
+# GH#43948: wall-clock budgets for network reads inside stale assignment checks
+# so slow pagination (matching-refs/heads/ on high-branch repos or 2,200+ comment
+# threads) fails closed cleanly instead of exhausting the 600s/1200s timeout.
+STALE_BRANCH_REFS_TIMEOUT_SECONDS="${STALE_BRANCH_REFS_TIMEOUT_SECONDS:-45}"
+STALE_OPEN_PR_TIMEOUT_SECONDS="${STALE_OPEN_PR_TIMEOUT_SECONDS:-45}"
+STALE_COMMENTS_FETCH_TIMEOUT_SECONDS="${STALE_COMMENTS_FETCH_TIMEOUT_SECONDS:-60}"
+STALE_COMMENTS_FRESH_TIMEOUT_SECONDS="${STALE_COMMENTS_FRESH_TIMEOUT_SECONDS:-60}"
 
 # GH#34008: share the exact orphan-recovery `For #N` draft linkage rule with
 # the continuation target predicates instead of re-deriving it here.
@@ -120,9 +127,76 @@ _stale_recovery_count_ticks() {
 }
 
 #######################################
+# Run a read command with a wall-clock limit (GH#43948).
+# Uses timeout_sec when loaded, otherwise timeout/gtimeout. Shell function stubs
+# (used in unit tests) cannot be exec'd by external timeout binaries and are run
+# directly.
+# Args: $1 = timeout seconds, remaining = command and args
+# Returns: command exit status (124 on timeout)
+#######################################
+_stale_run_bounded() {
+	local secs="$1"
+	shift
+	local cmd="${1:-}" rc=0
+	[[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs=45
+	if declare -F "$cmd" >/dev/null 2>&1; then
+		"$@" || rc=$?
+		return "$rc"
+	fi
+	if declare -F timeout_sec >/dev/null 2>&1; then
+		timeout_sec "$secs" "$@" || rc=$?
+	elif command -v timeout >/dev/null 2>&1; then
+		timeout "$secs" "$@" || rc=$?
+	elif command -v gtimeout >/dev/null 2>&1; then
+		gtimeout "$secs" "$@" || rc=$?
+	else
+		"$@" || rc=$?
+	fi
+	return "$rc"
+}
+
+_stale_fetch_comments_bounded() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local timeout_secs="$3"
+	_stale_run_bounded "$timeout_secs" \
+		gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
+		--method GET -f per_page=100 --paginate --slurp 2>/dev/null
+	return $?
+}
+
+#######################################
+# GH#43948: per-sub-stage timing inside dedup.layer6.stale_check.
+# Reuses _is_assigned_timed when loaded (recording dedup.layer6.stale_check.<name>
+# in dispatch-stages.tsv only under an active dispatcher stage context), or falls
+# back to _ds_substage_run when dispatch-stage-instrument.sh is loaded directly.
+# Runs in the current shell so stdout, exit status and globals pass through.
+# Locals use a _sct_ prefix to avoid shadowing caller-scoped variables.
+# Args: sub-stage name, command and arguments
+#######################################
+_stale_check_timed() {
+	local _sct_name="$1"
+	shift
+	local _sct_rc=0
+	if declare -F _is_assigned_timed >/dev/null 2>&1; then
+		_is_assigned_timed "stale_check.${_sct_name}" "$@" || _sct_rc=$?
+		return "$_sct_rc"
+	fi
+	if [[ "${AIDEVOPS_DISPATCH_STAGE_ISSUE:-}" =~ ^[0-9]+$ && -n "${AIDEVOPS_DISPATCH_STAGE_REPO:-}" ]] \
+		&& declare -F _ds_substage_run >/dev/null 2>&1; then
+		_ds_substage_run "dedup.layer6.stale_check.${_sct_name}" "$@" || _sct_rc=$?
+		return "$_sct_rc"
+	fi
+	"$@" || _sct_rc=$?
+	return "$_sct_rc"
+}
+
+#######################################
 # Fetch issue comments as one slurped JSON document.
 # GH#43085: reads share the dispatch attempt's comment snapshot; pass "fresh"
 # for rechecks immediately before a takeover or escalation mutation.
+# GH#43948: uncached and fresh reads are wall-clock bounded so slow pagination
+# fails closed instead of exhausting the candidate timeout.
 # Args: $1 = issue number, $2 = repo slug, $3 = optional "fresh"
 # Output: slurped comments pages JSON, or empty on gh failure
 #######################################
@@ -132,14 +206,34 @@ _stale_recovery_fetch_comments_pages() {
 	local mode="${3:-}"
 	local pages="" rc=0
 	if [[ "$mode" == "fresh" ]]; then
-		pages=$(dispatch_comment_thread_fetch_fresh "$repo_slug" "$issue_number" 2>/dev/null) || rc=$?
-	else
+		pages=$(_stale_fetch_comments_bounded "$issue_number" "$repo_slug" "$STALE_COMMENTS_FRESH_TIMEOUT_SECONDS") || rc=$?
+	elif dispatch_comment_thread_active "$repo_slug" "$issue_number"; then
 		pages=$(dispatch_comment_thread_fetch "$repo_slug" "$issue_number" 2>/dev/null) || rc=$?
+	else
+		pages=$(_stale_fetch_comments_bounded "$issue_number" "$repo_slug" "$STALE_COMMENTS_FETCH_TIMEOUT_SECONDS") || rc=$?
 	fi
 	# A failed paginated request can leave partial stdout; emit nothing then.
 	if [[ "$rc" -eq 0 ]]; then
 		printf '%s' "$pages"
 	fi
+	return 0
+}
+
+#######################################
+# GH#43948: reuse the comment pages already fetched by _is_stale_assignment_evaluate
+# when entering _recover_stale_assignment in the same attempt; otherwise fetch.
+# Args: $1 = issue number, $2 = repo slug
+# Output: slurped comments pages JSON
+#######################################
+_stale_recovery_load_comments_pages() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	if [[ -n "${_STALE_EVAL_COMMENTS_PAGES_FILE:-}" && -s "$_STALE_EVAL_COMMENTS_PAGES_FILE" \
+		&& ! -L "$_STALE_EVAL_COMMENTS_PAGES_FILE" \
+		&& "${_STALE_EVAL_COMMENTS_KEY:-}" == "${repo_slug}#${issue_number}" ]]; then
+		cat "$_STALE_EVAL_COMMENTS_PAGES_FILE" 2>/dev/null && return 0
+	fi
+	_stale_recovery_fetch_comments_pages "$issue_number" "$repo_slug"
 	return 0
 }
 
@@ -361,7 +455,7 @@ _stale_recovery_find_merged_pr_since() {
 		return 0
 	fi
 	_slug_lc=$(printf '%s' "$repo_slug" | tr '[:upper:]' '[:lower:]')
-	_json=$(gh pr list --repo "$repo_slug" --state merged --limit "$_limit" \
+	_json=$(_stale_run_bounded "$STALE_OPEN_PR_TIMEOUT_SECONDS" gh pr list --repo "$repo_slug" --state merged --limit "$_limit" \
 		--search "${issue_number} in:body merged:>=${since_ts}" \
 		--json number,body,mergedAt 2>/dev/null) || return 1
 	_count=$(printf '%s' "$_json" | jq -er 'length' 2>/dev/null) || return 1
@@ -454,7 +548,7 @@ _stale_recovery_timeline_merged_pr_since() {
 	local _slug_lc="" _pages=""
 	[[ -n "$since_ts" ]] || return 0
 	_slug_lc=$(printf '%s' "$repo_slug" | tr '[:upper:]' '[:lower:]')
-	_pages=$(gh api "repos/${repo_slug}/issues/${issue_number}/timeline?per_page=100" \
+	_pages=$(_stale_run_bounded "$STALE_OPEN_PR_TIMEOUT_SECONDS" gh api "repos/${repo_slug}/issues/${issue_number}/timeline?per_page=100" \
 		--paginate --slurp 2>/dev/null) || return 1
 	printf '%s' "$_pages" | jq -er --arg n "$issue_number" --arg since "$since_ts" \
 		--arg slug "$_slug_lc" "${_STALE_RECOVERY_JQ_REF_DEFS}"'
@@ -674,7 +768,7 @@ _stale_recovery_find_open_pr() {
 	local _default_base="" _set_result=""
 	local _linked_count=0 _open_pr_count=0 _scan_limit="$STALE_RECOVERY_OPEN_PR_SCAN_LIMIT"
 	[[ "$_scan_limit" =~ ^[1-9][0-9]*$ ]] || _scan_limit=1000
-	_open_pr_json=$(gh pr list --repo "$repo_slug" --state open \
+	_open_pr_json=$(_stale_run_bounded "$STALE_OPEN_PR_TIMEOUT_SECONDS" gh pr list --repo "$repo_slug" --state open \
 		--limit "$_scan_limit" \
 		--json number,closingIssuesReferences,isDraft,isCrossRepository,headRefName,baseRefName,labels,body,statusCheckRollup 2>/dev/null) || return 1
 	_open_pr_count=$(printf '%s' "$_open_pr_json" | jq -er 'length' 2>/dev/null) || return 1
@@ -889,10 +983,13 @@ Applied \`${_DDS_STRUCTURAL_BLOCK_LABEL}\`. Continue or repair the existing PR, 
 _stale_recovery_find_open_pr_activity() {
 	local issue_number="$1"
 	local repo_slug="$2"
-	local _open_pr
-	_open_pr=$(gh pr list --repo "$repo_slug" --state open \
+	local _open_pr="" _rc=0
+	_open_pr=$(_stale_run_bounded "$STALE_OPEN_PR_TIMEOUT_SECONDS" gh pr list --repo "$repo_slug" --state open \
 		--search "#${issue_number} in:body" --limit 1 \
-		--json number,updatedAt --jq '.[0] | if . then "\(.number)|\(.updatedAt // "")" else "" end') || _open_pr=""
+		--json number,updatedAt --jq '.[0] | if . then "\(.number)|\(.updatedAt // "")" else "" end' 2>/dev/null) || _rc=$?
+	if [[ "$_rc" -ne 0 ]]; then
+		return "$_rc"
+	fi
 	printf '%s' "$_open_pr"
 	return 0
 }
@@ -1383,7 +1480,7 @@ _recover_stale_assignment() {
 	local _last_tick_ts="" _checked_through="" _launch_failure_runner=""
 	_checked_through=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
 	_threshold=$(_stale_recovery_load_threshold)
-	_comments_pages=$(_stale_recovery_fetch_comments_pages "$issue_number" "$repo_slug")
+	_comments_pages=$(_stale_recovery_load_comments_pages "$issue_number" "$repo_slug")
 	_prior_ticks=$(_stale_recovery_count_ticks_from_pages "$_comments_pages")
 	_latest_dispatch_ts=$(_stale_recovery_latest_dispatch_ts_from_pages "$_comments_pages")
 	if ! _open_pr=$(_stale_recovery_find_open_pr "$issue_number" "$repo_slug"); then
@@ -1636,15 +1733,23 @@ _issue_too_young_for_staleness() {
 
 #######################################
 # Fetch and normalize issue comments for stale-assignment checks.
-# Args: $1 = issue number, $2 = repo slug
+# Args: $1 = issue number, $2 = repo slug, $3 = optional path to persist raw pages
 # Output: normalized comments JSON sorted newest-first
 # Returns: 0 on success, 1 on API/jq failure
 #######################################
 _stale_assignment_fetch_comments_json() {
 	local issue_number="$1"
 	local repo_slug="$2"
-	local comments_pages comments_json
-	comments_pages=$(dispatch_comment_thread_fetch "$repo_slug" "$issue_number" 2>/dev/null) || return 1
+	local pages_file="${3:-}"
+	local comments_pages="" comments_json=""
+	if dispatch_comment_thread_active "$repo_slug" "$issue_number"; then
+		comments_pages=$(dispatch_comment_thread_fetch "$repo_slug" "$issue_number" 2>/dev/null) || return 1
+	else
+		comments_pages=$(_stale_fetch_comments_bounded "$issue_number" "$repo_slug" "$STALE_COMMENTS_FETCH_TIMEOUT_SECONDS") || return 1
+	fi
+	if [[ -n "$pages_file" && ! -L "$pages_file" ]]; then
+		printf '%s' "$comments_pages" >"$pages_file" 2>/dev/null || true
+	fi
 	comments_json=$(printf '%s' "$comments_pages" | jq \
 		'[.[] | .[]? | {created_at: .created_at, author: .user.login, author_association: .author_association, body: .body, body_start: ((.body // "")[:200])}] | sort_by(.created_at) | reverse' \
 		2>/dev/null) || return 1
@@ -1722,7 +1827,9 @@ _stale_assignment_has_recent_open_pr_activity() {
 	local open_pr_activity="${5:-}"
 	local open_pr_number open_pr_updated_at open_pr_epoch open_pr_age
 	if [[ "$#" -lt 5 ]]; then
-		open_pr_activity=$(_stale_recovery_find_open_pr_activity "$issue_number" "$repo_slug")
+		# GH#43948: fail closed on API error or timeout so indeterminate PR state
+		# preserves existing ownership rather than unassigning an active owner.
+		open_pr_activity=$(_stale_recovery_find_open_pr_activity "$issue_number" "$repo_slug") || return 0
 	fi
 	[[ -z "$open_pr_activity" ]] && return 1
 	open_pr_number="${open_pr_activity%%|*}"
@@ -1775,7 +1882,7 @@ _stale_commit_date_fetch_group() {
 	local repo_slug="$1"
 	local fields="$2"
 	local response="" parsed="" oid="" commit_ts=""
-	response=$(gh api graphql -f query="query(\$o:String!,\$r:String!){repository(owner:\$o,name:\$r){${fields}}}" \
+	response=$(_stale_run_bounded "$STALE_BRANCH_REFS_TIMEOUT_SECONDS" gh api graphql -f query="query(\$o:String!,\$r:String!){repository(owner:\$o,name:\$r){${fields}}}" \
 		-f o="${repo_slug%%/*}" -f r="${repo_slug#*/}" 2>/dev/null) || true
 	parsed=$(printf '%s' "$response" | jq -r '
 		(.data.repository // {}) | to_entries[] | .value | select(type == "object")
@@ -1830,6 +1937,8 @@ _stale_assignment_has_recent_branch_activity() {
 	local comments_json="${5:-[]}"
 	local refs="" rows="" named_branch=""
 	local branch="" sha="" commit_ts="" commit_epoch="" newest_epoch=0
+	local _refs_timeout="${STALE_BRANCH_REFS_TIMEOUT_SECONDS:-45}" _loop_deadline=0 _rem=0
+	[[ "$_refs_timeout" =~ ^[1-9][0-9]*$ ]] || _refs_timeout=45
 	_STALE_BRANCH_CHECKPOINT=""
 	# Only the latest trusted dispatch comment can name a nonstandard branch.
 	named_branch=$(printf '%s' "$comments_json" | jq -r '
@@ -1838,7 +1947,8 @@ _stale_assignment_has_recent_branch_activity() {
 		| sort_by(.created_at) | last | (.body // empty)
 		| [scan("(?:branch=|\\*\\*Branch\\*\\*:[ \\t]*`?)([A-Za-z0-9_./-]+)") | .[0]] | first // empty
 	' 2>/dev/null) || return 0
-	refs=$(gh api --paginate --slurp "repos/${repo_slug}/git/matching-refs/heads/" 2>/dev/null) || return 0
+	# GH#43948: bound matching-refs/heads/ pagination; timeout fails closed (return 0).
+	refs=$(_stale_run_bounded "$_refs_timeout" gh api --paginate --slurp "repos/${repo_slug}/git/matching-refs/heads/" 2>/dev/null) || return 0
 	rows=$(printf '%s' "$refs" | jq -r --arg issue "$issue_number" --arg named "$named_branch" '
 		.[] | .[] | (.ref | ltrimstr("refs/heads/")) as $branch
 		| select(($branch | test("gh" + $issue + "([^0-9]|$)")) or ($named != "" and $branch == $named))
@@ -1846,13 +1956,16 @@ _stale_assignment_has_recent_branch_activity() {
 	' 2>/dev/null) || return 0
 	# GH#43653: refs above are always live; only immutable SHA dates are reused.
 	_stale_commit_date_prefetch "$repo_slug" "$rows"
+	_loop_deadline=$((SECONDS + _refs_timeout))
 	while IFS=$'\t' read -r branch sha; do
 		[[ -n "$branch" ]] || continue
 		[[ "$sha" =~ ^[a-fA-F0-9]{40,64}$ ]] || return 0
 		if _stale_commit_date_cache_get "${repo_slug}|${sha}"; then
 			commit_ts="$_STALE_COMMIT_DATE_HIT"
 		else
-			commit_ts=$(gh api "repos/${repo_slug}/git/commits/${sha}" --jq '.committer.date // empty' 2>/dev/null) || return 0
+			_rem=$((_loop_deadline - SECONDS))
+			[[ "$_rem" -gt 0 ]] || return 0
+			commit_ts=$(_stale_run_bounded "$_rem" gh api "repos/${repo_slug}/git/commits/${sha}" --jq '.committer.date // empty' 2>/dev/null) || return 0
 		fi
 		commit_epoch=$(_ts_to_epoch "$commit_ts")
 		[[ "$commit_epoch" -gt 0 ]] || return 0
@@ -1890,10 +2003,30 @@ _stale_assignment_load_threshold_context() {
 # GH#30274: a live interactive stamp + owned worktree outranks age and absent
 # headless-worker evidence, so the function checks that fence before API reads.
 # GH#43653: one call is one attempt; its commit-date cache is discarded on return.
+# GH#43948: raw comment pages fetched during evaluation are persisted to a
+# private attempt-local file so _recover_stale_assignment reuses them without
+# re-paginating, and deleted on return.
+_STALE_EVAL_COMMENTS_PAGES_FILE=""
+_STALE_EVAL_COMMENTS_KEY=""
+
 _is_stale_assignment() {
+	local issue_number="${1:-}"
+	local repo_slug="${2:-}"
 	local rc=0
+	local _pages_base="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
 	_STALE_COMMIT_DATE_CACHE=""
+	_STALE_EVAL_COMMENTS_PAGES_FILE=""
+	_STALE_EVAL_COMMENTS_KEY=""
+	if [[ -n "$issue_number" && -n "$repo_slug" ]] && mkdir -p "$_pages_base" 2>/dev/null; then
+		_STALE_EVAL_COMMENTS_PAGES_FILE=$(umask 077 && mktemp "${_pages_base}/stale-comments.XXXXXX" 2>/dev/null) || _STALE_EVAL_COMMENTS_PAGES_FILE=""
+		[[ -n "$_STALE_EVAL_COMMENTS_PAGES_FILE" ]] && _STALE_EVAL_COMMENTS_KEY="${repo_slug}#${issue_number}"
+	fi
 	_is_stale_assignment_evaluate "$@" || rc=$?
+	if [[ -n "${_STALE_EVAL_COMMENTS_PAGES_FILE:-}" && -f "$_STALE_EVAL_COMMENTS_PAGES_FILE" && ! -L "$_STALE_EVAL_COMMENTS_PAGES_FILE" ]]; then
+		rm -f "$_STALE_EVAL_COMMENTS_PAGES_FILE" 2>/dev/null || true
+	fi
+	_STALE_EVAL_COMMENTS_PAGES_FILE=""
+	_STALE_EVAL_COMMENTS_KEY=""
 	_STALE_COMMIT_DATE_CACHE=""
 	return "$rc"
 }
@@ -1909,7 +2042,7 @@ _is_stale_assignment_evaluate() {
 	# GH#3894/t2769: slurp all comment pages before sorting, not per-page --jq.
 	# GH#18816: API failure is not staleness; protect ownership this pulse cycle.
 	local comments_json
-	if _interactive_claim_fence_blocks_dispatch "$issue_number" "$repo_slug" || ! comments_json=$(_stale_assignment_fetch_comments_json "$issue_number" "$repo_slug"); then
+	if _interactive_claim_fence_blocks_dispatch "$issue_number" "$repo_slug" || ! comments_json=$(_stale_check_timed comments_fetch _stale_assignment_fetch_comments_json "$issue_number" "$repo_slug" "$_STALE_EVAL_COMMENTS_PAGES_FILE"); then
 		# Cannot fetch comments — cannot determine staleness. Fail-CLOSED:
 		# keep the existing assignment protection for this pulse cycle.
 		return 1
@@ -1918,7 +2051,7 @@ _is_stale_assignment_evaluate() {
 	# t2132+t2153: resolve interactive ownership after comments are available so
 	# origin:worker issues can still honor a live interactive takeover. Metadata
 	# lookup failures fail closed instead of silently falling back to 600 seconds.
-	if ! _stale_assignment_load_threshold_context "$issue_number" "$repo_slug" "$comments_json" "$now_epoch"; then
+	if ! _stale_check_timed threshold_context _stale_assignment_load_threshold_context "$issue_number" "$repo_slug" "$comments_json" "$now_epoch"; then
 		return 1
 	fi
 	local is_interactive="$_STALE_CONTEXT_INTERACTIVE"
@@ -1952,10 +2085,10 @@ _is_stale_assignment_evaluate() {
 			return 1
 		fi
 		# No dispatch comment AND no recent activity — stale
-		if _stale_assignment_has_recent_branch_activity "$issue_number" "$repo_slug" "$now_epoch" "$effective_threshold" "$comments_json"; then
+		if _stale_check_timed branch_activity _stale_assignment_has_recent_branch_activity "$issue_number" "$repo_slug" "$now_epoch" "$effective_threshold" "$comments_json"; then
 			return 1
 		fi
-		_recover_stale_assignment "$issue_number" "$repo_slug" "$blocking_assignees" \
+		_stale_check_timed recovery _recover_stale_assignment "$issue_number" "$repo_slug" "$blocking_assignees" \
 			"no dispatch claim comment found, no recent activity (threshold=${effective_threshold}s, interactive=${is_interactive})" || return 1
 		return 0
 	fi
@@ -1985,15 +2118,15 @@ _is_stale_assignment_evaluate() {
 	# Issue comments/updatedAt are quiet. Check for an open PR only now so normal
 	# dispatch checks do not burn PR-list API budget; branch pushes and draft PR
 	# updates are better liveness signals than synthetic issue heartbeats.
-	if _stale_assignment_has_recent_open_pr_activity "$issue_number" "$repo_slug" "$now_epoch" "$effective_threshold"; then
+	if _stale_check_timed open_pr_check _stale_assignment_has_recent_open_pr_activity "$issue_number" "$repo_slug" "$now_epoch" "$effective_threshold"; then
 		return 1
 	fi
-	if _stale_assignment_has_recent_branch_activity "$issue_number" "$repo_slug" "$now_epoch" "$effective_threshold" "$comments_json"; then
+	if _stale_check_timed branch_activity _stale_assignment_has_recent_branch_activity "$issue_number" "$repo_slug" "$now_epoch" "$effective_threshold" "$comments_json"; then
 		return 1
 	fi
 
 	# Both dispatch claim and last activity are older than threshold — stale
-	_recover_stale_assignment "$issue_number" "$repo_slug" "$blocking_assignees" \
+	_stale_check_timed recovery _recover_stale_assignment "$issue_number" "$repo_slug" "$blocking_assignees" \
 		"dispatch claim ${dispatch_age}s old, last activity ${activity_age_msg} old (threshold=${effective_threshold}s, interactive=${is_interactive})" || return 1
 	return 0
 }
