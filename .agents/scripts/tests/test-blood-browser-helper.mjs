@@ -73,14 +73,22 @@ test("batches are bounded, ordered and never mix loopback with public targets", 
   assert.ok(!local.includes("--block-private-networks"));
 });
 
+// Builds a URL carrying userinfo at runtime so no credential-shaped literal is committed.
+function withUserinfo(href) {
+  const url = new URL(href);
+  url.username = "user";
+  url.password = "x";
+  return url.href.replace(/\/$/, "");
+}
+
 test("URLs and extra origins reject credentials, plain HTTP and paths", () => {
-  assert.throws(() => build("text", ["https://user:pass@example.com"]), /without credentials/);
+  assert.throws(() => build("text", [withUserinfo("https://example.com")]), /without credentials/);
   assert.throws(() => build("text", ["http://example.com"]), /HTTPS or loopback/);
   assert.throws(() => build("text", ["file:///etc/passwd"]), /HTTPS or loopback/);
   assert.throws(() => build("text", ["example.com"]), /absolute URL/);
   const ok = build("text", ["https://example.com", "--allow-origin", "https://cdn.example"]).args;
   assert.ok(ok.includes("https://cdn.example"));
-  for (const bad of ["https://cdn.example/lib.js", "http://cdn.example", "https://u:p@cdn.example", "http://127.0.0.1:9"]) {
+  for (const bad of ["https://cdn.example/lib.js", "http://cdn.example", withUserinfo("https://cdn.example"), "http://127.0.0.1:9"]) {
     assert.throws(() => build("text", ["https://example.com", "--allow-origin", bad]), /--allow-origin/, bad);
   }
 });
