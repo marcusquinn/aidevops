@@ -49,8 +49,8 @@ Stagehand is not recommended; it is available only when the user explicitly asks
 | Crawl4AI | Navigate + extract only | `python3 -m venv ~/.aidevops/crawl4ai-venv && pip install crawl4ai` |
 | Stagehand v3 (historical script) | Full (AI-dependent latency) | Existing `bench-stagehand.mjs` targets the older SDK; keep its result separate from v4. |
 | Stagehand v4.1.0 | Opt-in isolated local browser; AI extraction needs explicit model/key | `bash .agents/scripts/stagehand-v4-helper.sh setup`; a deterministic like-for-like page-extraction comparison is below; the full test matrix is not yet run on v4. |
+| Blood Browser `0.1.14` (opt-in candidate) | Extraction CLI + Playwright `executablePath` drop-in; not visual QA | `aidevops blood-browser setup` (host) or `setup --sandbox docker` (pinned image for public pages); see below and the dated [Blood Browser v0.1.14 vs Playwright Chromium benchmark](../../../todo/research/2027-01-01-blood-browser-v0.1.14-benchmark.md) (2027-01-01) |
 | Playwriter (legacy, not recommended) | Full | Retained only for historical comparison; skip unless explicitly benchmarking an existing setup |
-| Blood Browser 0.1.14 (opt-in candidate) | Extraction CLI + Playwright `executablePath` drop-in; not visual QA | `aidevops blood-browser setup` (host) or `setup --sandbox docker`; see below |
 
 ### Blood Browser opt-in candidate
 
@@ -67,10 +67,8 @@ with missing content is a failure. JIT is off by default; Linux x86-64 JIT
 results need `--jit` with `--sandbox docker` or `CI=true` on a disposable runner
 and must be labelled as such. Apple silicon has no JS JIT.
 
-Issue #43952 reported (not re-run here): 12-page synthetic extraction `97 ms` /
-`36.2 MiB` vs Playwright `1,213 ms` / `317.3 MiB`; a 6-site sandboxed crawl at
-`-j 3` with blocking `6.77 s` vs `18.05 s`; a 19-test Next.js E2E suite passed
-19/19 at ~3x lower peak RSS but ~2.5x slower on Apple silicon.
+Recorded results: see "Blood Browser v0.1.14 vs Playwright Chromium (2027-01-01)"
+below. On streamed SSR routes use `--wait-until settled --settle-ms 8000` or more.
 
 ## Running Benchmarks
 
@@ -79,6 +77,10 @@ project or report its historical measurements as v4. The v4 route has a verified
 local-browser smoke test, narrow billed AI extraction probes and one
 deterministic like-for-like page-extraction comparison; none is a run of the
 full benchmark matrix.
+
+### Blood Browser v0.1.14 vs Playwright Chromium (2027-01-01)
+
+Full project-anonymised results across macOS arm64 and Linux x86-64 (AVX2) live in [todo/research/2027-01-01-blood-browser-v0.1.14-benchmark.md](../../../todo/research/2027-01-01-blood-browser-v0.1.14-benchmark.md). Summary: Blood Browser `0.1.14` has a `17.3x–20.3x` smaller container image (`148–200 MB` vs `3.01–3.85 GB`) and `3x–8.8x` lower peak RAM, and is `2.67x–12.5x` faster on light JS extraction, but is `~1.5x` slower in wall time (`1.48x` macOS arm64 B2 wall time / `2.46x` on summed durations of the 19 common tests; `1.52x` Linux x86-64 L3) on React/Next.js hydration (Linux `BLOOD_JS_JIT=1` does not accelerate framework code), requires `--wait-until settled` on streamed SSR routes, and missed `23–27%` of visible text on 2 of 6 complex CMS sites. Keep Playwright/Chromium as the default; see [blood-browser.md](blood-browser.md) for usage boundaries.
 
 ### Stagehand v4 deterministic page extraction vs Playwright (2026-09-27)
 

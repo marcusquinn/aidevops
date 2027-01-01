@@ -138,4 +138,12 @@ upstream's native JIT on Linux x86-64 only with `--sandbox docker`, or with
 
 The wrapper does not forward arbitrary upstream flags, file-backed specs,
 cookies, headers, proxies, scripts, `eval`, `run`, `serve`, `mcp`, `agent`,
-`--insecure` or DevTools ports. See `aidevops blood-browser help`.
+`--insecure`, CDP, WebDriver or DevTools ports. See `aidevops blood-browser help`.
+
+## Benchmarks & Empirical Caveats
+
+See the dated [Blood Browser v0.1.14 vs Playwright Chromium benchmark](../../../todo/research/2027-01-01-blood-browser-v0.1.14-benchmark.md) (2027-01-01, macOS arm64 & Linux x86-64) for full measurements. Key caveats for `0.1.14`:
+
+- **Streamed SSR / SPA pages:** upstream CLI/Docker runs need `--wait-until settled` (for example `--settle-ms 8000`–`12000`); `--wait-until load` can return empty bodies on streamed App Router routes before hydration.
+- **Narrow JS JIT scope:** Linux x86-64 `BLOOD_JS_JIT=1` targets narrow counted arithmetic loops and does not accelerate general React/Next.js framework hydration (`~1.5x` slower wall time on both Linux x86-64 and macOS arm64, and `2.46x` slower on summed durations of the 19 common macOS E2E tests, despite `~3x` lower peak RAM).
+- **Complex CMS completeness:** on complex WordPress/JS sites, Blood Browser can miss `23–27%` of Chromium's visible text even after settling; verify completeness against Playwright before treating it as authoritative.
