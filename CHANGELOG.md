@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.500] - 2027-01-01
+
+### Added
+
+- add opt-in Blood Browser automation for trusted test pages (GH#43941) (#43942)
+- Add VidLab media provider subagent for cost and turnaround comparisons (#43940)
+
 ## [3.39.499] - 2026-12-31
 
 ### Added
