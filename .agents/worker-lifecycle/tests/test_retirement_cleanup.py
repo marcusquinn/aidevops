@@ -638,8 +638,6 @@ class RetirementCleanupContract(RetirementFixtures):
         self.assertEqual(list(self.output.iterdir()), [])
 
     def test_child_retains_lock_after_controller_death(self):
-        import time
-
         ready = self.root / "child-ready"
         release = self.root / "child-release"
         generation = str(uuid4())
