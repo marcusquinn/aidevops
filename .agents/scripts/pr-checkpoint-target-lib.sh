@@ -459,8 +459,25 @@ _pr_checkpoint_comments_have_verified_release() {
 	local marker="CLAIM_RELEASED reason=worker_draft_checkpoint runner=${checkpoint_runner} "
 	[[ "$checkpoint_runner" =~ ^[A-Za-z0-9._-]+(\[bot\])?$ ]] || return 1
 
+	# GH#43983: the exemption survives the admitted continuation's own chain.
+	# The newest trusted release is the checkpoint marker, or every trusted
+	# coordination event after the newest such marker is a DISPATCH_CLAIM or
+	# CLAIM_RELEASED posted by the same runner. Any other runner, a dispatch
+	# launch line or an "Interactive session claimed" event ends the exemption.
 	printf '%s' "$comments_json" | jq -e --arg marker "$marker" \
-		"${_PCTL_COORDINATION_JQ_DEFS}"' pctl_newest_coordination_body | contains($marker)' \
+		--arg runner_tag " runner=${checkpoint_runner} " \
+		"${_PCTL_COORDINATION_JQ_DEFS}"'
+		def events: [pctl_trusted_comments[]
+			| select((.body // "") | test("(^|\\n)(CLAIM_RELEASED reason=|DISPATCH_CLAIM |Dispatching worker|Interactive session claimed)"))
+			| {body: (.body // ""), created_at: (.created_at // ""), id: ((.id // 0) | tonumber? // 0)}]
+			| sort_by(.created_at, .id);
+		def own_chain: (.body | split("\n")[0] + " ") as $first |
+			($first | (startswith("DISPATCH_CLAIM ") or startswith("CLAIM_RELEASED reason="))) and
+			($first | contains($runner_tag)) and
+			((.body | test("(^|\\n)(Dispatching worker|Interactive session claimed)")) | not);
+		events as $ev |
+		([range(0; $ev | length) | select($ev[.].body | contains($marker))] | last) as $idx |
+		$idx != null and ($ev[$idx + 1:] | all(own_chain))' \
 		>/dev/null 2>&1 || return 1
 	return 0
 }
