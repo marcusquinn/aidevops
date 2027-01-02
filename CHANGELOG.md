@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.503] - 2027-01-02
+
+### Fixed
+
+- classify OpenCode V2 Model unavailable, persist canary failure detail, and clarify specialist catalogue errors (#43967)
+
 ## [3.39.502] - 2027-01-01
 
 ### Added
