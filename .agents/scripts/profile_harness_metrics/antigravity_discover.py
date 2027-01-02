@@ -7,16 +7,26 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
 from profile_harness_metrics.common import (
-    is_regular_file,
     is_safe_dir,
     readonly_sqlite,
     scoped_env_dir,
 )
+
+_SUMMARY_COLUMNS: tuple[str, ...] = (
+    "conversation_id",
+    "title",
+    "workspace_uris",
+    "parent_conversation_id",
+    "agent_name",
+    "source",
+)
+_SUMMARY_QUERY_CHUNK = 500
 
 
 def _decode_first_workspace(raw_uris: str) -> str:
@@ -75,6 +85,9 @@ def _root_candidates(home: Path) -> list[tuple[str, Path]]:
         ("agy", home / ".gemini" / "antigravity-cli"),
         ("antigravity-ide", home / ".gemini" / "antigravity-ide"),
     ]
+    cli_env_dir = scoped_env_dir("ANTIGRAVITY_CLI_DATA_DIR", home)
+    if cli_env_dir is not None:
+        defaults.insert(0, ("agy", cli_env_dir))
     env_dir = scoped_env_dir("ANTIGRAVITY_APP_DATA_DIR", home)
     if env_dir is not None:
         defaults.insert(0, (_harness_for_root(env_dir), env_dir))
@@ -97,21 +110,51 @@ def _summary_entry(row: sqlite3.Row, cols: set[str]) -> tuple[str, dict[str, Any
     }
 
 
+def _summary_select_columns(conn: sqlite3.Connection) -> tuple[str, set[str]]:
+    available = {row[0] for row in conn.execute("SELECT name FROM pragma_table_info('conversation_summaries')")}
+    if "conversation_id" not in available:
+        return "", set()
+    selected = [col for col in _SUMMARY_COLUMNS if col in available]
+    return ", ".join(selected), set(selected)
+
+
 def _load_summaries(root: Path) -> dict[str, dict[str, Any]]:
+    return load_summaries_for_ids(root, None)
+
+
+def _fetch_summary_rows(
+    conn: sqlite3.Connection, col_sql: str, cols: set[str], conv_ids: list[str] | None,
+) -> dict[str, dict[str, Any]]:
+    summaries: dict[str, dict[str, Any]] = {}
+    if conv_ids is None:
+        for row in conn.execute(f"SELECT {col_sql} FROM conversation_summaries"):  # nosec B608
+            entry = _summary_entry(row, cols)
+            if entry is not None:
+                summaries[entry[0]] = entry[1]
+        return summaries
+    unique_ids = sorted(set(conv_ids))
+    for start in range(0, len(unique_ids), _SUMMARY_QUERY_CHUNK):
+        chunk = unique_ids[start : start + _SUMMARY_QUERY_CHUNK]
+        placeholders = ",".join("?" for _ in chunk)
+        query = f"SELECT {col_sql} FROM conversation_summaries WHERE conversation_id IN ({placeholders})"  # nosec B608
+        for row in conn.execute(query, chunk):
+            entry = _summary_entry(row, cols)
+            if entry is not None:
+                summaries[entry[0]] = entry[1]
+    return summaries
+
+
+def load_summaries_for_ids(root: Path, conv_ids: list[str] | None) -> dict[str, dict[str, Any]]:
+    """Load only needed metadata columns for ``conv_ids`` (or all rows if ``None``)."""
+    if conv_ids is not None and not conv_ids:
+        return {}
     conn = readonly_sqlite(root / "conversation_summaries.db", timeout=2.0)
     if conn is None:
         return {}
     conn.row_factory = sqlite3.Row
     try:
-        cols = {row[0] for row in conn.execute("SELECT name FROM pragma_table_info('conversation_summaries')")}
-        if "conversation_id" not in cols:
-            return {}
-        summaries: dict[str, dict[str, Any]] = {}
-        for row in conn.execute("SELECT * FROM conversation_summaries"):
-            entry = _summary_entry(row, cols)
-            if entry is not None:
-                summaries[entry[0]] = entry[1]
-        return summaries
+        col_sql, cols = _summary_select_columns(conn)
+        return _fetch_summary_rows(conn, col_sql, cols, conv_ids) if col_sql else {}
     except sqlite3.Error:
         return {}
     finally:
@@ -122,20 +165,32 @@ def _discover_root_transcripts(harness: str, root: Path) -> list[tuple[str, Path
     brain = root / "brain"
     if not is_safe_dir(brain):
         return []
-    summaries = _load_summaries(root)
     try:
-        conv_dirs = sorted(brain.iterdir())
+        with os.scandir(brain) as it:
+            entries = sorted(it, key=lambda item: item.name)
     except OSError:
         return []
+    root_str = str(root)
     found: list[tuple[str, Path, dict[str, Any]]] = []
-    for conv_dir in conv_dirs:
-        if not is_safe_dir(conv_dir):
+    for entry in entries:
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
             continue
-        tr = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
-        if is_regular_file(tr):
-            meta = dict(summaries.get(conv_dir.name) or {})
-            meta["conv_id"] = conv_dir.name
-            found.append((harness, tr, meta))
+        tr = Path(entry.path) / ".system_generated" / "logs" / "transcript.jsonl"
+        try:
+            st = os.lstat(tr)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        meta: dict[str, Any] = {
+            "conv_id": entry.name,
+            "root": root_str,
+            "_sig": (st.st_size, st.st_mtime_ns),
+        }
+        found.append((harness, tr, meta))
     return found
 
 

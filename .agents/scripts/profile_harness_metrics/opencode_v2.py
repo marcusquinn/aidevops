@@ -15,8 +15,10 @@ from __future__ import annotations
 import glob
 import os
 import sqlite3
+import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from profile_harness_metrics.common import (
     UsageRow,
@@ -29,6 +31,22 @@ from profile_harness_metrics.common import (
     utc_hour,
 )
 from profile_harness_metrics.intervals import collapse_usage_rows, parse_ts_ms
+
+V2_SETTLE_MS = 2 * 3600 * 1000
+V2_CHUNK_ROWS = 5000
+
+
+@dataclass(frozen=True)
+class V2SyncChunk:
+    """One committed incremental slice from an OpenCode 2 SQLite DB."""
+
+    settled_usage: list[UsageRow]
+    known_sids: set[str]
+    msg_rowid: int
+    sess_rowid: int
+    reset: bool
+    pending_usage: list[UsageRow] | None
+    reached_head: bool
 
 
 def _archive_segments(directory: Path) -> list[Path]:
@@ -66,8 +84,7 @@ def discover_opencode_v2_dbs(home: Path) -> list[Path]:
     return found
 
 
-_V2_MSG_SQL = """
-SELECT
+_V2_MSG_COLS = """
     session_id,
     time_created,
     COALESCE(json_extract(data, '$.model.id'), json_extract(data, '$.modelID')) AS model,
@@ -82,9 +99,13 @@ SELECT
         THEN json_extract(data, '$.time.completed') - json_extract(data, '$.time.created')
         ELSE NULL
     END AS duration_ms
-FROM session_message
-WHERE type = 'assistant'
 """
+
+_V2_MSG_SQL = f"SELECT {_V2_MSG_COLS} FROM session_message WHERE type = 'assistant'"
+_V2_MSG_CHUNK_SQL = (
+    f"SELECT rowid, {_V2_MSG_COLS} FROM session_message "
+    "WHERE rowid > ? AND rowid <= ? AND type = 'assistant' ORDER BY rowid"
+)
 
 
 def _v2_usage_row_from_record(rec: tuple[Any, ...], session_ids: set[str]) -> UsageRow | None:
@@ -116,6 +137,157 @@ def _read_v2_session_ids(conn: sqlite3.Connection, tables: set[str]) -> set[str]
     if "session_v2" not in tables:
         return set()
     return {str(sid) for (sid,) in conn.execute("SELECT id FROM session_v2") if sid}
+
+
+def _max_rowid(conn: sqlite3.Connection, table: str) -> int:
+    row = conn.execute(f"SELECT COALESCE(MAX(rowid), 0) FROM {table}").fetchone()  # nosec B608
+    return int(row[0] or 0) if row else 0
+
+
+def _read_v2_session_ids_range(
+    conn: sqlite3.Connection, tables: set[str], lo: int, hi: int,
+) -> set[str]:
+    if "session_v2" not in tables or hi <= lo:
+        return set()
+    return {
+        str(sid)
+        for (sid,) in conn.execute("SELECT id FROM session_v2 WHERE rowid > ? AND rowid <= ?", (lo, hi))
+        if sid
+    }
+
+
+def _split_chunk_rows(
+    records: list[tuple[Any, ...]],
+    hi: int,
+    settled_rowid: int,
+    cutoff_ms: int,
+    hit_unsettled: bool,
+) -> tuple[list[UsageRow], list[UsageRow], set[str], int, bool]:
+    settled_rows: list[UsageRow] = []
+    pending_rows: list[UsageRow] = []
+    sids: set[str] = set()
+    new_settled = settled_rowid
+    unsettled = hit_unsettled
+    for rec in records:
+        rid = int(rec[0])
+        ts_ms = parse_ts_ms(rec[2])
+        if not unsettled and ts_ms > 0 and ts_ms >= cutoff_ms:
+            unsettled = True
+            new_settled = max(settled_rowid, rid - 1)
+        row = _v2_usage_row_from_record(rec[1:], sids)
+        if row is not None:
+            (pending_rows if unsettled else settled_rows).append(row)
+    if not unsettled:
+        new_settled = max(settled_rowid, hi)
+    return settled_rows, pending_rows, sids, new_settled, unsettled
+
+
+def _initial_v2_cursors(
+    conn: sqlite3.Connection, tables: set[str], state: dict[str, Any],
+) -> tuple[int, int, int, int, bool]:
+    max_msg = _max_rowid(conn, "session_message") if "session_message" in tables else 0
+    max_sess = _max_rowid(conn, "session_v2") if "session_v2" in tables else 0
+    prev_msg = int(state.get("msg_rowid") or 0)
+    prev_sess = int(state.get("sess_rowid") or 0)
+    need_reset = (not bool(state.get("v2_inc"))) or max_msg < prev_msg or max_sess < prev_sess
+    if need_reset:
+        return 0, 0, max_msg, max_sess, True
+    return prev_msg, prev_sess, max_msg, max_sess, False
+
+
+def sync_opencode_v2_db(
+    db_path: Path,
+    state: dict[str, Any],
+    on_chunk: Callable[[V2SyncChunk], None],
+    *,
+    now_ms: int | None = None,
+    chunk_rows: int = V2_CHUNK_ROWS,
+    deadline: float | None = None,
+) -> bool:
+    """Incrementally read new ``rowid`` slices from one OpenCode 2 SQLite DB.
+
+    Calls ``on_chunk`` after each bounded slice so callers can commit progress
+    durably without pinning the source WAL or losing work on budget expiry.
+    Returns ``True`` when the scan reached the DB head cleanly.
+    """
+    conn = readonly_sqlite(db_path, timeout=3.0)
+    if conn is None:
+        return False
+    eff_now = int(time.time() * 1000) if now_ms is None else now_ms
+    cutoff_ms = eff_now - V2_SETTLE_MS
+    try:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        prev_msg, prev_sess, max_msg, max_sess, need_reset = _initial_v2_cursors(conn, tables, state)
+        new_sids = _read_v2_session_ids_range(conn, tables, prev_sess, max_sess)
+        if "session_message" not in tables or prev_msg >= max_msg:
+            on_chunk(V2SyncChunk([], new_sids, prev_msg, max_sess, need_reset, [], True))
+            return True
+        return _drain_v2_chunks(
+            conn,
+            (prev_msg, max_msg, max_sess, cutoff_ms, max(1, chunk_rows)),
+            (new_sids, need_reset, deadline, on_chunk),
+        )
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
+def _drain_v2_chunks(
+    conn: sqlite3.Connection,
+    bounds: tuple[int, int, int, int, int],
+    ctx: tuple[set[str], bool, float | None, Callable[[V2SyncChunk], None]],
+) -> bool:
+    prev_msg, max_msg, max_sess, cutoff_ms, chunk_rows = bounds
+    new_sids, need_reset, deadline, on_chunk = ctx
+    cursor = prev_msg
+    settled_rowid = prev_msg
+    hit_unsettled = False
+    pending_all: list[UsageRow] = []
+    pending_sids: set[str] = set()
+    first_chunk = True
+    while cursor < max_msg:
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
+        hi = min(max_msg, cursor + chunk_rows)
+        records = conn.execute(_V2_MSG_CHUNK_SQL, (cursor, hi)).fetchall()
+        settled, pending, sids, settled_rowid, hit_unsettled = _split_chunk_rows(
+            records, hi, settled_rowid, cutoff_ms, hit_unsettled,
+        )
+        pending_all.extend(pending)
+        if hi >= max_msg:
+            all_sids = sids | pending_sids | (new_sids if first_chunk else set())
+            on_chunk(
+                V2SyncChunk(
+                    settled_usage=collapse_usage_rows(settled),
+                    known_sids=all_sids,
+                    msg_rowid=settled_rowid,
+                    sess_rowid=max_sess,
+                    reset=need_reset and first_chunk,
+                    pending_usage=collapse_usage_rows(pending_all),
+                    reached_head=True,
+                )
+            )
+            return True
+        if (need_reset and first_chunk) or settled or (not hit_unsettled):
+            chunk_sids = sids | (new_sids if first_chunk else set())
+            on_chunk(
+                V2SyncChunk(
+                    settled_usage=collapse_usage_rows(settled),
+                    known_sids=chunk_sids,
+                    msg_rowid=settled_rowid,
+                    sess_rowid=max_sess,
+                    reset=need_reset and first_chunk,
+                    pending_usage=None,
+                    reached_head=False,
+                )
+            )
+            first_chunk = False
+            new_sids = set()
+        else:
+            pending_sids.update(sids)
+        cursor = hi
+    return True
 
 
 def parse_opencode_v2_db(db_path: Path) -> tuple[list[UsageRow], set[str]]:

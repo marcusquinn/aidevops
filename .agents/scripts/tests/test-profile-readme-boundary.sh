@@ -431,6 +431,8 @@ _run_boundary_unit_cases() {
 	teardown
 	test_profile_model_bundle_merges_multi_harness_fixtures
 	teardown
+	test_multi_harness_failure_preserves_published_google_models
+	teardown
 	return 0
 }
 

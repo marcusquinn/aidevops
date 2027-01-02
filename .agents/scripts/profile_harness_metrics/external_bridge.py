@@ -21,9 +21,16 @@ def _decode_session_payload(payload_json: str) -> dict[str, Any] | None:
     return item if isinstance(item, dict) and item.get("session_id") else None
 
 
-def collect_external_sessions(home: Path, cache_db: Path | None = None) -> list[dict[str, Any]]:
+def collect_external_sessions(
+    home: Path, cache_db: Path | None = None, *, budget_s: float | None = None,
+) -> list[dict[str, Any]]:
     """Return cached session-timing dicts for all non-OpenCode local harnesses."""
-    conn = refresh_cache(home, cache_db or default_cache_db(home))
+    conn = refresh_cache(
+        home,
+        cache_db or default_cache_db(home),
+        include_opencode_v2=False,
+        budget_s=budget_s,
+    )
     if conn is None:
         return []
     sessions: dict[str, dict[str, Any]] = {}
@@ -88,14 +95,20 @@ def append_external_sessions(
 
 
 def merge_external_incremental(
-    home: Path, db_path: str, state_file: str, rows: list[dict[str, Any]], since: int,
+    home: Path,
+    db_path: str,
+    state_file: str,
+    rows: list[dict[str, Any]],
+    since: int,
+    *,
+    budget_s: float | None = None,
 ) -> bool:
     """Merge non-OpenCode harness sessions into incremental all-dir rows."""
     if db_path or os.environ.get("PROFILE_HARNESS_USAGE_DISABLED") == "1":
         return False
     seen = {str(row["session_id"]) for row in rows}
     found = False
-    for item in collect_external_sessions(home, cache_db=_external_cache_db(state_file)):
+    for item in collect_external_sessions(home, cache_db=_external_cache_db(state_file), budget_s=budget_s):
         if int(item.get("last") or 0) >= since:
             found = True
             sid = str(item["session_id"])

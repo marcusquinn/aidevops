@@ -612,6 +612,213 @@ class TestAllHarnessCollectors(unittest.TestCase):
             self.assertEqual(len(counter_file.read_text(encoding="utf-8").splitlines()), 1)
             self.assertEqual(len(second["sessions"][""]), 1)
 
+    def test_opencode_v2_incremental_rowid_settle_shrink_and_archive_dedup(self) -> None:
+        from profile_harness_metrics import opencode_v2 as v2_mod
+
+        now_ms = int(time.time() * 1000)
+        settled_ms = now_ms - v2_mod.V2_SETTLE_MS - 3_600_000
+        live_ms = now_ms - 60_000
+        v2_dir = self.home / ".aidevops/runtimes/opencode-v2/data/opencode"
+        v2_db = v2_dir / "opencode.db"
+        _create_v2_opencode_db(
+            v2_db,
+            [
+                (
+                    "m-old",
+                    "v2-old",
+                    "assistant",
+                    settled_ms,
+                    json.dumps({
+                        "model": {"id": "gpt-5.4"},
+                        "tokens": {"input": 100, "output": 20, "cache": {"read": 0, "write": 0}},
+                        "time": {"created": settled_ms, "completed": settled_ms + 5000},
+                    }),
+                ),
+                (
+                    "m-live",
+                    "v2-live",
+                    "assistant",
+                    live_ms,
+                    json.dumps({
+                        "model": {"id": "gpt-5.4"},
+                        "tokens": {"input": 50, "output": 10, "cache": {"read": 0, "write": 0}},
+                        "time": {"created": live_ms, "completed": live_ms + 2000},
+                    }),
+                ),
+            ],
+        )
+        cache_db = self.home / "v2-inc-cache.db"
+        first = collect_combined_usage(self.home, obs_rollup_db=None, cache_db=cache_db, now_utc=dt.datetime.now(UTC))
+        self.assertEqual(first["status"], "ok")
+        self.assertEqual(first["cache_status"], "complete")
+        m_first = {r["model"]: r for r in first["all"]}
+        self.assertEqual(m_first["gpt-5.4"]["requests"], 2)
+        self.assertEqual(m_first["gpt-5.4"]["input_tokens"], 150)
+
+        # Verify watermark stopped at settled rowid=1 while rowid=2 lives in pending.
+        with contextlib.closing(sqlite3.connect(cache_db)) as conn:
+            extra = json.loads(
+                conn.execute("SELECT extra_json FROM source_files WHERE source_path = ?", (str(v2_db),)).fetchone()[0]
+            )
+            self.assertEqual(extra["msg_rowid"], 1)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM harness_usage_pending").fetchone()[0], 1)
+
+        # Update unsettled row tokens in-place + append a new row; verify no double-count.
+        with contextlib.closing(sqlite3.connect(v2_db)) as conn:
+            conn.execute(
+                "UPDATE session_message SET data = ? WHERE id = 'm-live'",
+                (json.dumps({
+                    "model": {"id": "gpt-5.4"},
+                    "tokens": {"input": 50, "output": 90, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": live_ms, "completed": live_ms + 4000},
+                }),),
+            )
+            conn.execute(
+                "INSERT INTO session_message VALUES (?, ?, 'assistant', ?, ?)",
+                (
+                    "m-live-2",
+                    "v2-live",
+                    live_ms + 5000,
+                    json.dumps({
+                        "model": {"id": "gpt-5.4"},
+                        "tokens": {"input": 30, "output": 40, "cache": {"read": 0, "write": 0}},
+                        "time": {"created": live_ms + 5000, "completed": live_ms + 7000},
+                    }),
+                ),
+            )
+            conn.commit()
+        os.utime(v2_db, (time.time() + 2, time.time() + 2))
+
+        second = collect_combined_usage(self.home, obs_rollup_db=None, cache_db=cache_db, now_utc=dt.datetime.now(UTC))
+        m_second = {r["model"]: r for r in second["all"]}
+        self.assertEqual(m_second["gpt-5.4"]["requests"], 3)
+        self.assertEqual(m_second["gpt-5.4"]["input_tokens"], 180)
+        self.assertEqual(m_second["gpt-5.4"]["output_tokens"], 150)
+
+        # Archive v2-old into opencode-archive.db without rescanning live DB: must NOT double-count.
+        archive_db = v2_dir / "opencode-archive.db"
+        _create_v2_opencode_db(
+            archive_db,
+            [
+                (
+                    "m-old",
+                    "v2-old",
+                    "assistant",
+                    settled_ms,
+                    json.dumps({
+                        "model": {"id": "gpt-5.4"},
+                        "tokens": {"input": 100, "output": 20, "cache": {"read": 0, "write": 0}},
+                        "time": {"created": settled_ms, "completed": settled_ms + 5000},
+                    }),
+                ),
+            ],
+        )
+        third = collect_combined_usage(self.home, obs_rollup_db=None, cache_db=cache_db, now_utc=dt.datetime.now(UTC))
+        m_third = {r["model"]: r for r in third["all"]}
+        self.assertEqual(m_third["gpt-5.4"]["requests"], 3)
+        self.assertEqual(m_third["gpt-5.4"]["input_tokens"], 180)
+
+    def test_lazy_antigravity_summaries_and_external_sessions_skip_v2(self) -> None:
+        from profile_harness_metrics import antigravity_discover, opencode_v2 as v2_mod
+
+        self._seed_antigravity_and_agy()
+        v2_db = self.home / ".aidevops/runtimes/opencode-v2/data/opencode/opencode.db"
+        _create_v2_opencode_db(
+            v2_db,
+            [
+                (
+                    "m1",
+                    "oc-v2-only",
+                    "assistant",
+                    self.recent_ms,
+                    json.dumps({
+                        "model": {"id": "gpt-5.4"},
+                        "tokens": {"input": 100, "output": 20, "cache": {"read": 0, "write": 0}},
+                    }),
+                ),
+            ],
+        )
+        cache_db = self.home / "lazy-cache.db"
+
+        # Initial combined run populates both Antigravity and OpenCode 2.
+        payload = collect_combined_usage(self.home, obs_rollup_db=None, cache_db=cache_db, now_utc=self.now)
+        self.assertEqual(payload["status"], "ok")
+        self.assertIn("opencode-v2", {h["harness"] for h in payload["harnesses"]})
+
+        # Unchanged transcripts must not touch conversation_summaries.db at all,
+        # and collect_external_sessions must not discover or prune opencode-v2.
+        with mock.patch.object(
+            antigravity_discover, "load_summaries_for_ids", side_effect=AssertionError("unexpected summary read")
+        ), mock.patch.object(
+            v2_mod, "discover_opencode_v2_dbs", side_effect=AssertionError("unexpected opencode-v2 scan")
+        ):
+            sessions = collect_external_sessions(self.home, cache_db=cache_db)
+            self.assertGreaterEqual(len(sessions), 2)
+
+        # Verify opencode-v2 source_files entry survived collect_external_sessions intact.
+        with contextlib.closing(sqlite3.connect(cache_db)) as conn:
+            v2_count = conn.execute("SELECT COUNT(*) FROM source_files WHERE harness = 'opencode-v2'").fetchone()[0]
+            self.assertEqual(v2_count, 1)
+
+    def test_v1_cache_upgrades_in_place_and_budget_statuses(self) -> None:
+        from profile_harness_metrics import cache as cache_mod
+
+        self._seed_antigravity_and_agy()
+        cache_db = self.home / "v1-migrate.db"
+        # Seed a legacy schema v1 cache containing an already-cached source row.
+        with contextlib.closing(sqlite3.connect(cache_db)) as conn:
+            conn.executescript(
+                "CREATE TABLE cache_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+                "CREATE TABLE source_files (source_path TEXT PRIMARY KEY, harness TEXT NOT NULL, "
+                "size_bytes INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, extra_json TEXT NOT NULL DEFAULT '{}');"
+                "CREATE TABLE harness_usage (source_path TEXT NOT NULL, harness TEXT NOT NULL, hour TEXT NOT NULL, "
+                "model_id TEXT NOT NULL, session_id TEXT NOT NULL, requests INTEGER NOT NULL, "
+                "tokens_input INTEGER NOT NULL, tokens_output INTEGER NOT NULL, tokens_cache_read INTEGER NOT NULL, "
+                "tokens_cache_write INTEGER NOT NULL, duration_ms REAL NOT NULL, duration_invalid INTEGER NOT NULL, "
+                "PRIMARY KEY (source_path, harness, hour, model_id, session_id)) WITHOUT ROWID;"
+                "CREATE TABLE harness_sessions (source_path TEXT NOT NULL, session_id TEXT NOT NULL, "
+                "harness TEXT NOT NULL, payload_json TEXT NOT NULL, PRIMARY KEY (source_path, session_id)) WITHOUT ROWID;"
+                "CREATE TABLE harness_known_sessions (source_path TEXT NOT NULL, harness TEXT NOT NULL, "
+                "session_id TEXT NOT NULL, PRIMARY KEY (source_path, harness, session_id)) WITHOUT ROWID;"
+                "INSERT INTO cache_meta VALUES ('schema_version', '1');"
+                "INSERT INTO source_files VALUES ('/keep', 'antigravity', 1, 1, '{}');"
+                "INSERT INTO harness_usage VALUES ('/keep', 'antigravity', '2026-12-09T10', 'gemini-4-neon', 's0', 5, 10, 2, 0, 0, 100.0, 0);"
+            )
+            conn.commit()
+
+        conn = cache_mod._open_cache(cache_db)
+        try:
+            ver = conn.execute("SELECT value FROM cache_meta WHERE key = 'schema_version'").fetchone()[0]
+            kept = conn.execute("SELECT COUNT(*) FROM harness_usage WHERE source_path = '/keep'").fetchone()[0]
+            self.assertEqual(ver, cache_mod.CACHE_SCHEMA_VERSION)
+            self.assertEqual(kept, 1)
+        finally:
+            conn.close()
+
+        # Unbootstrapped cache hitting immediate budget expiry reports incomplete.
+        fresh_cache = self.home / "budget-fresh.db"
+        with mock.patch("profile_harness_metrics.cache.time.monotonic", side_effect=[100.0, 200.0, 200.0, 200.0]):
+            incomplete_payload = collect_combined_usage(
+                self.home, obs_rollup_db=None, cache_db=fresh_cache, now_utc=self.now, budget_s=1.0,
+            )
+        self.assertEqual(incomplete_payload["status"], "incomplete")
+        self.assertEqual(incomplete_payload["cache_status"], "incomplete")
+
+        # Complete bootstrap, then expire budget on a later delta -> lagging (still ok with cached rows).
+        ok_payload = collect_combined_usage(self.home, obs_rollup_db=None, cache_db=fresh_cache, now_utc=self.now)
+        self.assertEqual(ok_payload["status"], "ok")
+        self.assertEqual(ok_payload["cache_status"], "complete")
+        agy_file = self.home / ".gemini/antigravity-cli/brain/agy-1/.system_generated/logs/transcript.jsonl"
+        with agy_file.open("a", encoding="utf-8") as handle:
+            handle.write('{"type":"PLANNER_RESPONSE","created_at":"2026-12-09T11:02:00Z","model":"gemini-4-neon-xhigh","input_tokens":50,"output_tokens":10}\n')
+        with mock.patch("profile_harness_metrics.cache.time.monotonic", side_effect=[100.0, 200.0, 200.0, 200.0]):
+            lagging_payload = collect_combined_usage(
+                self.home, obs_rollup_db=None, cache_db=fresh_cache, now_utc=self.now, budget_s=1.0,
+            )
+        self.assertEqual(lagging_payload["status"], "ok")
+        self.assertEqual(lagging_payload["cache_status"], "lagging")
+        self.assertIn("gemini-4-neon", {r["model"] for r in lagging_payload["all"]})
+
 
 if __name__ == "__main__":
     unittest.main()

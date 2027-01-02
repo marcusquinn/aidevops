@@ -1119,3 +1119,93 @@ test_profile_model_bundle_merges_multi_harness_fixtures() {
 	print_result "$test_name" 0
 	return 0
 }
+
+test_multi_harness_failure_preserves_published_google_models() {
+	local test_name="multi-harness failure keeps published Google models and AI Harness Usage instead of clobbering"
+	TEST_DIR=$(make_canonical_temp_dir) || return 1
+	local fake_home="${TEST_DIR}/home"
+	local obs_dir="${fake_home}/.aidevops/.agent-workspace/observability"
+	local readme="${TEST_DIR}/README.md"
+	local err_file="${TEST_DIR}/harness-err.log"
+	mkdir -p "$obs_dir"
+	local now_iso
+	now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	sqlite3 "${obs_dir}/llm-requests.db" "CREATE TABLE llm_requests (timestamp TEXT, model_id TEXT, session_id TEXT, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, cost REAL, duration_ms REAL);
+		INSERT INTO llm_requests VALUES ('${now_iso}', 'claude-opus-4-6', 'v1-s1', 100, 20, 400, 0, 0.1, 2000);"
+	cat >"$readme" <<'EOF'
+<!-- STATS-START -->
+## Work with AI
+
+| Metric | Yesterday |
+
+## AI Model Usage (last 7 days)
+
+| gemini-4-neon | 18,240 |
+
+_8,565.9M total tokens processed. 97.4% cache hit rate._
+
+## AI Harness Usage
+
+| Antigravity | 49,815 | 14,039.4M | 49,815 | 14,039.4M | 277 |
+<!-- STATS-END -->
+EOF
+	local rendered=""
+	rendered=$(
+		HOME="$fake_home"
+		SCRIPT_DIR="${SOURCE_HELPER%/*}"
+		OBS_DB_FILE="${obs_dir}/llm-requests.db"
+		OPENCODE_DB_FILE="${fake_home}/.local/share/opencode/opencode.db"
+		OPENCODE_ARCHIVE_DB_FILE="${fake_home}/.local/share/opencode/opencode-archive.db"
+		METRICS_FILE="${obs_dir}/metrics.jsonl"
+		PROFILE_PREVIOUS_README="$readme"
+		unset _PROFILE_README_DATA_LIB_LOADED _PROFILE_README_RENDER_LIB_LOADED _PROFILE_README_USAGE_ROLLUP_LIB_LOADED PROFILE_HARNESS_USAGE_DISABLED
+		# shellcheck source=../profile-readme-data-lib.sh
+		source "$SOURCE_DATA_LIB"
+		# shellcheck source=../profile-readme-render-lib.sh
+		source "$SOURCE_RENDER_LIB"
+		_get_screen_time() { printf '%s\n' '{"today_hours":1,"week_hours":2,"month_hours":3,"year_hours":4}'; }
+		_get_input_activity() { printf '%s\n' ''; }
+		_get_profile_session_times() { printf '%s\n' '{"day":{"status":"ok"},"week":{"status":"ok"},"28d":{"status":"ok"},"year":{"status":"ok"}}'; }
+		_get_top_apps() { printf '%s\n' '[]'; }
+		timeout_sec() {
+			shift
+			if [[ "$*" == *"profile-harness-usage.py"* ]]; then
+				return 124
+			fi
+			"$@"
+		}
+		cmd_generate 2>"$err_file"
+	)
+	if [[ "$rendered" != *"| gemini-4-neon | 18,240 |"* ]] ||
+		[[ "$rendered" != *"## AI Harness Usage"* ]] ||
+		[[ "$rendered" != *"| Antigravity | 49,815 |"* ]]; then
+		print_result "$test_name" 1 "timeout clobbered published multi-harness sections: ${rendered}"
+		return 0
+	fi
+	if ! grep -Fq 'multi-harness usage collection failed (rc=124); keeping published model usage sections' "$err_file"; then
+		print_result "$test_name" 1 "expected fail-closed warning missing: $(cat "$err_file")"
+		return 0
+	fi
+	# Verify upper-bound timeout (rc=2) skips the full OpenCode scan when obs dominates.
+	local scan_marker="${TEST_DIR}/full-scan-after-ub-timeout"
+	local ub_out=""
+	ub_out=$(
+		unset _PROFILE_README_DATA_LIB_LOADED
+		# shellcheck source=../profile-readme-data-lib.sh
+		source "$SOURCE_DATA_LIB"
+		OPENCODE_DB_FILE="${obs_dir}/llm-requests.db"
+		OPENCODE_ARCHIVE_DB_FILE="${TEST_DIR}/missing.db"
+		_opencode_message_row_upper_bound() { return 2; }
+		_profile_sqlite_read() {
+			printf 'called\n' >>"$scan_marker"
+			return 0
+		}
+		_get_model_usage_from_opencode 100 2>/dev/null
+	)
+	if [[ -n "$ub_out" || -e "$scan_marker" ]]; then
+		print_result "$test_name" 1 "upper-bound timeout still triggered full OpenCode scan"
+		return 0
+	fi
+	print_result "$test_name" 0
+	return 0
+}

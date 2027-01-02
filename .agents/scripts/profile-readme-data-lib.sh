@@ -571,6 +571,8 @@ EOF
 # count across active + archive DBs, scanning multi-GB JSON blobs cannot beat it.
 _opencode_message_row_upper_bound() {
 	local total=0 db_path="" count="" rc=0 seg="" primary_db=""
+	local upper_timeout_s="${PROFILE_README_UPPER_BOUND_TIMEOUT_S:-60}"
+	[[ "$upper_timeout_s" =~ ^[1-9][0-9]*$ ]] || upper_timeout_s=60
 	if [[ -f "$OPENCODE_DB_FILE" ]]; then
 		primary_db="$OPENCODE_DB_FILE"
 	else
@@ -589,9 +591,12 @@ _opencode_message_row_upper_bound() {
 			counted_any=true
 			rc=0
 			if declare -F timeout_sec >/dev/null 2>&1; then
-				count=$(timeout_sec 30 sqlite3 -readonly -cmd '.timeout 5000' "$db_path" "SELECT COUNT(*) FROM ${table};" 2>/dev/null) || rc=$?
+				count=$(timeout_sec "$upper_timeout_s" sqlite3 -readonly -cmd '.timeout 15000' "$db_path" "SELECT COUNT(*) FROM ${table};" 2>/dev/null) || rc=$?
 			else
-				count=$(sqlite3 -readonly -cmd '.timeout 5000' "$db_path" "SELECT COUNT(*) FROM ${table};" 2>/dev/null) || rc=$?
+				count=$(sqlite3 -readonly -cmd '.timeout 15000' "$db_path" "SELECT COUNT(*) FROM ${table};" 2>/dev/null) || rc=$?
+			fi
+			if [[ "$rc" -eq 124 ]]; then
+				return 2
 			fi
 			if [[ "$rc" -ne 0 || ! "$count" =~ ^[0-9]+$ ]]; then
 				return 1
@@ -604,6 +609,24 @@ _opencode_message_row_upper_bound() {
 	done
 	printf '%s\n' "$total"
 	return 0
+}
+
+# --- Skip OpenCode full scan when observability already dominates or COUNT(*) times out ---
+_opencode_should_skip_full_scan() {
+	local min_requests="${1:-0}"
+	[[ "$min_requests" =~ ^[1-9][0-9]*$ ]] || return 1
+	local max_possible="" ub_rc=0
+	max_possible=$(_opencode_message_row_upper_bound) || ub_rc=$?
+	if [[ "$ub_rc" -eq 0 && "$max_possible" -le "$min_requests" ]]; then
+		return 0
+	fi
+	# If COUNT(*) already timed out under Background I/O, a full JSON scan
+	# cannot finish within its timeout; keep the observability rollup.
+	if [[ "$ub_rc" -eq 2 ]]; then
+		printf '[profile-readme] WARN: OpenCode row-count check timed out; using observability rollup\n' >&2
+		return 0
+	fi
+	return 1
 }
 
 # --- Gather model usage from OpenCode session DB (full history) ---
@@ -624,12 +647,9 @@ _get_model_usage_from_opencode() {
 		echo ""
 		return 0
 	fi
-	if [[ "$min_requests" =~ ^[1-9][0-9]*$ ]]; then
-		local max_possible=""
-		if max_possible=$(_opencode_message_row_upper_bound) && [[ "$max_possible" -le "$min_requests" ]]; then
-			echo ""
-			return 0
-		fi
+	if _opencode_should_skip_full_scan "$min_requests"; then
+		echo ""
+		return 0
 	fi
 
 	local raw_json
@@ -880,12 +900,23 @@ _profile_harness_usage_eligible() {
 
 # --- Invoke profile-harness-usage.py with a bounded timeout ---
 # Usage: _get_harness_usage_bundle [obs_rollup_db] [exclude_v2_flag]
+# Returns PROFILE_SOURCE_INCOMPLETE when collection fails or the cache is still
+# bootstrapping, so callers keep published multi-harness sections instead of
+# clobbering Google/external harness rows with primary-only usage.
 _get_harness_usage_bundle() {
 	local obs_rollup_db="${1:-}"
 	local exclude_v2="${2:-}"
-	local timeout_s="${PROFILE_HARNESS_USAGE_TIMEOUT_S:-120}"
-	[[ "$timeout_s" =~ ^[1-9][0-9]*$ ]] || timeout_s=120
-	local -a cmd=(python3 "${SCRIPT_DIR}/profile-harness-usage.py" usage)
+	local timeout_s="${PROFILE_HARNESS_USAGE_TIMEOUT_S:-180}"
+	[[ "$timeout_s" =~ ^[1-9][0-9]*$ ]] || timeout_s=180
+	local budget_s="${PROFILE_HARNESS_BUDGET_S:-}"
+	if [[ ! "$budget_s" =~ ^[1-9][0-9]*$ ]]; then
+		budget_s=$((timeout_s * 3 / 4))
+		[[ "$budget_s" -ge 1 ]] || budget_s=1
+		if [[ "$timeout_s" -gt 2 && "$budget_s" -ge "$timeout_s" ]]; then
+			budget_s=$((timeout_s - 2))
+		fi
+	fi
+	local -a cmd=(python3 "${SCRIPT_DIR}/profile-harness-usage.py" usage --budget-s "$budget_s")
 	[[ -n "$obs_rollup_db" ]] && cmd+=(--obs-rollup-db "$obs_rollup_db")
 	[[ "$exclude_v2" == "--exclude-opencode-v2" ]] && cmd+=(--exclude-opencode-v2)
 	local payload="" rc=0
@@ -895,8 +926,19 @@ _get_harness_usage_bundle() {
 		payload=$("${cmd[@]}" 2>/dev/null) || rc=$?
 	fi
 	if [[ "$rc" -ne 0 ]] || ! printf '%s' "$payload" | jq -e --arg array_type "$PROFILE_JSON_ARRAY_TYPE" '(.week | type) == $array_type and (.recent | type) == $array_type and (.all | type) == $array_type and (.harnesses | type) == $array_type' >/dev/null 2>&1; then
-		printf '[profile-readme] WARN: multi-harness usage collection failed (rc=%s); using primary usage data\n' "$rc" >&2
-		return 1
+		printf '[profile-readme] WARN: multi-harness usage collection failed (rc=%s); keeping published model usage sections\n' "$rc" >&2
+		return "$PROFILE_SOURCE_INCOMPLETE"
+	fi
+	local bundle_status="" cache_status=""
+	IFS=$'\t' read -r bundle_status cache_status < <(
+		printf '%s' "$payload" | jq -r '[(.status // "ok"), (.cache_status // "complete")] | @tsv' 2>/dev/null || printf 'ok\tcomplete\n'
+	)
+	if [[ "$bundle_status" == "$PROFILE_STATUS_INCOMPLETE" ]]; then
+		printf '[profile-readme] WARN: multi-harness usage cache is still indexing (%s); keeping published model usage sections\n' "$cache_status" >&2
+		return "$PROFILE_SOURCE_INCOMPLETE"
+	fi
+	if [[ "$cache_status" == "$PROFILE_USAGE_ROLLUP_LAGGING" ]]; then
+		printf '[profile-readme] WARN: multi-harness usage cache reached budget (%ss); publishing cached history\n' "$budget_s" >&2
 	fi
 	printf '%s\n' "$payload"
 	return 0
@@ -964,13 +1006,15 @@ _prepend_opencode_harness_row() {
 }
 
 # --- Merge multi-harness usage into the primary model-usage bundle ---
+# Returns 1 when multi-harness collection is not eligible, or
+# PROFILE_SOURCE_INCOMPLETE when eligible collection fails/is still indexing.
 _enrich_model_usage_bundle_with_harnesses() {
 	local week_result="$1"
 	local recent_result="$2"
 	local all_result="$3"
 	_profile_harness_usage_eligible || return 1
 
-	local all_requests=0 rollup_db="" obs_rollup_reqs=0 harness_payload=""
+	local all_requests=0 rollup_db="" obs_rollup_reqs=0 harness_payload="" harness_rc=0
 	all_requests=$(_model_usage_request_count "$all_result")
 	if [[ -f "$OBS_DB_FILE" ]]; then
 		rollup_db=$(_profile_usage_rollup_db_file)
@@ -979,7 +1023,8 @@ _enrich_model_usage_bundle_with_harnesses() {
 
 	# Observability rollup won as primary: combine directly with external + unlogged V2 harnesses.
 	if [[ -n "$rollup_db" && -f "$rollup_db" && "$obs_rollup_reqs" -gt 0 && "$obs_rollup_reqs" -eq "$all_requests" ]]; then
-		harness_payload=$(_get_harness_usage_bundle "$rollup_db" "") || return 1
+		harness_payload=$(_get_harness_usage_bundle "$rollup_db" "") || harness_rc=$?
+		[[ "$harness_rc" -eq 0 ]] || return "$PROFILE_SOURCE_INCOMPLETE"
 		printf '%s' "$harness_payload" | jq -c '{status:"ok",week:(.week // []),recent:(.recent // []),all:(.all // []),harnesses:(.harnesses // [])}'
 		return 0
 	fi
@@ -990,7 +1035,8 @@ _enrich_model_usage_bundle_with_harnesses() {
 		exclude_v2="--exclude-opencode-v2"
 		has_oc_fallback=true
 	fi
-	harness_payload=$(_get_harness_usage_bundle "" "$exclude_v2") || return 1
+	harness_payload=$(_get_harness_usage_bundle "" "$exclude_v2") || harness_rc=$?
+	[[ "$harness_rc" -eq 0 ]] || return "$PROFILE_SOURCE_INCOMPLETE"
 
 	local ext_week ext_recent ext_all ext_harnesses merged_week merged_recent merged_all merged_harnesses
 	ext_week=$(printf '%s' "$harness_payload" | jq -c '.week // []')
@@ -1012,10 +1058,10 @@ _enrich_model_usage_bundle_with_harnesses() {
 
 # --- Select all profile model populations without duplicate source scans ---
 # Output: {status:"ok"|"incomplete", week:[...], recent:[...], all:[...], harnesses:[...]}
-# "incomplete" means observability exists but could not be read completely;
-# the renderer keeps the previously published tables (t19429).
+# "incomplete" means observability or eligible multi-harness collection could
+# not complete; the renderer keeps the previously published tables (t19429).
 _get_profile_model_usage_bundle() {
-	local obs_week obs_recent week_result recent_result all_result obs_rc=0 enriched=""
+	local obs_week obs_recent week_result recent_result all_result obs_rc=0 enrich_rc=0 enriched=""
 	local incomplete_bundle='{"status":"incomplete","week":[],"recent":[],"all":[],"harnesses":[]}'
 	obs_recent=$(_get_model_usage_from_obs_db "$PROFILE_RECENT_MODEL_PERIOD") || obs_rc=$?
 	if [[ "$obs_rc" -eq "$PROFILE_SOURCE_INCOMPLETE" ]]; then
@@ -1042,8 +1088,13 @@ _get_profile_model_usage_bundle() {
 		return 0
 	fi
 	[[ -n "$all_result" ]] || all_result="[]"
-	if enriched=$(_enrich_model_usage_bundle_with_harnesses "$week_result" "$recent_result" "$all_result") && [[ -n "$enriched" ]]; then
+	enriched=$(_enrich_model_usage_bundle_with_harnesses "$week_result" "$recent_result" "$all_result") || enrich_rc=$?
+	if [[ "$enrich_rc" -eq 0 && -n "$enriched" ]]; then
 		printf '%s\n' "$enriched"
+		return 0
+	fi
+	if [[ "$enrich_rc" -eq "$PROFILE_SOURCE_INCOMPLETE" ]]; then
+		printf '%s\n' "$incomplete_bundle"
 		return 0
 	fi
 	jq -cn --argjson week "$week_result" --argjson recent "$recent_result" --argjson all "$all_result" '{status:"ok",week:$week,recent:$recent,all:$all,harnesses:[]}'
