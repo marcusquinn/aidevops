@@ -9,6 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { loadModelRouting, mergeModelRouting, nextRoutingTier, routingProfile } from "../model-routing.mjs";
+import { markModelUnavailable, openAIAuthSignature } from "../model-unavailability.mjs";
 import { registerAgents } from "../config-agent-profiles.mjs";
 import { createSubagentEffortHooks, loadTierReasoningPolicies } from "../subagent-effort.mjs";
 import { registerSpecialistAdvisor, validateSpecialistRequest, applyDailyDriverDefaults } from "../specialist-advisor.mjs";
@@ -289,9 +290,9 @@ test("missing specialist model reports catalogue gap with available names and ov
   };
   const state = { tiers: new Map(), pinned: new Set() };
   registerAgents({ agent: {} }, agentsDir, routing, state);
-  const hooksFor = (providerState) => createSubagentEffortHooks(
+  const hooksFor = (providerState, extraOptions = {}) => createSubagentEffortHooks(
     { provider: { list: async () => ({ data: providerState }) } },
-    { modelRouting: routing, agentRoutingState: state },
+    { modelRouting: routing, agentRoutingState: state, ...extraOptions },
   );
   const output = {
     message: {
@@ -313,6 +314,21 @@ test("missing specialist model reports catalogue gap with available names and ov
   await assert.rejects(
     hooksFor(providers).chatMessage({}, output),
     /Specialist advisory route unavailable: openai\/gpt-6\.3-astra is not in the 'openai' provider catalogue \(available: gpt-6-luna\)\. No automatic substitute is authorized/,
+  );
+
+  // Active entitlement rejections and provider cooldowns are also excluded from catalogue hints.
+  writeFileSync(authPath, JSON.stringify({ openai: { type: "oauth", access: "rejected-token-43965" } }));
+  markModelUnavailable("openai/gpt-6-luna", openAIAuthSignature("rejected-token-43965"));
+  await assert.rejects(
+    hooksFor(providers).chatMessage({}, output),
+    /not in the 'openai' provider catalogue \(no routable models listed\)/,
+  );
+  writeFileSync(authPath, JSON.stringify({ openai: { type: "api", key: "test-only" } }));
+  await assert.rejects(
+    hooksFor(providers, {
+      resolveRateLimits: () => ({ openai: Date.now() + 60_000 }),
+    }).chatMessage({}, output),
+    /not in the 'openai' provider catalogue \(no routable models listed\)/,
   );
 
   // Truncates long catalogues to 12 names with an overflow count, and handles empty catalogues.

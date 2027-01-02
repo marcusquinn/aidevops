@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
 
-import { providerHasUsableCredentials, routingModelIdentity } from "./model-routing.mjs";
+import {
+  candidateRateLimitedUntil,
+  providerHasUsableCredentials,
+  routingModelIdentity,
+} from "./model-routing.mjs";
+import { isModelUnavailable } from "./model-unavailability.mjs";
 import { activeLocalOnlyPolicy, isLocalProvider } from "./local-only-policy.mjs";
 
 const MAX_CATALOGUE_HINT_MODELS = 12;
@@ -11,14 +16,22 @@ function providerModelMap(provider) {
   return models && typeof models === "object" && !Array.isArray(models) ? models : {};
 }
 
+function isCatalogueHintEligible(providerID, modelID, denied, availability, now) {
+  if (!modelID || (denied && denied.has(modelID))) return false;
+  const candidate = `${providerID}/${modelID}`;
+  return !isModelUnavailable(candidate, availability?.authSignature, now)
+    && !candidateRateLimitedUntil(candidate, availability, now);
+}
+
 function formatCatalogueModels(providerID, models, routing, availability) {
+  const now = Date.now();
   const denied = providerID === "openai" && availability?.openAIAuthType === "oauth"
     ? new Set(routing?.chatgptOAuthUnsupported || [])
     : null;
   const names = [...new Set(
     Object.entries(models)
       .map(([key, value]) => (typeof value?.id === "string" && value.id ? value.id : key))
-      .filter((id) => id && (!denied || !denied.has(id))),
+      .filter((id) => isCatalogueHintEligible(providerID, id, denied, availability, now)),
   )].sort();
   if (names.length === 0) return "no routable models listed";
   const shown = names.slice(0, MAX_CATALOGUE_HINT_MODELS).join(", ");
