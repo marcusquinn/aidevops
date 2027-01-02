@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.505] - 2027-01-02
+
+### Fixed
+
+- preserve multi-harness Google model usage on failure and make harness cache incremental (#43974)
+
 ## [3.39.504] - 2027-01-02
 
 ### Fixed
