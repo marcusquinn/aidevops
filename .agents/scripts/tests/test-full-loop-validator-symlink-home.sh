@@ -47,7 +47,7 @@ for key in HOME TMPDIR; do
 		continue
 	fi
 	resolved=$(cd "$value" && pwd -P) || resolved=""
-	if [[ "$value" == "$resolved" && "$value" != */link/* ]]; then
+	if [[ -n "$resolved" && "$value" == "$resolved" ]]; then
 		printf 'PASS %s has no symlink components\n' "$key"
 	else
 		printf 'FAIL %s=%s resolves to %s\n' "$key" "$value" "$resolved"
