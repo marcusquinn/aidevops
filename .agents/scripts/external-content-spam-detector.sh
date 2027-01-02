@@ -308,13 +308,58 @@ _priv_redirect_link_signal() {
 	return 0
 }
 
-# Strip the rendered aidevops signature footer so signed issues do not treat
-# the framework's own attribution link as an external promotional domain.
+# Strip only a recognized trailing aidevops signature footer at EOF so signed
+# issues do not treat the framework's own attribution link as a promotional
+# host, while never allowing an embedded marker to hide subsequent content.
 # Args: $1 = body text
 _priv_strip_signature_footer() {
 	local body="$1"
 	[[ -z "$body" ]] && return 0
-	awk '/<!-- aidevops:sig -->/ { stop = 1 } !stop { print }' <<<"$body"
+	awk '
+	{
+		lines[NR] = $0
+		clean = $0
+		sub(/\r$/, "", clean)
+		if (clean == "<!-- aidevops:sig -->") {
+			sig_idx = NR
+		}
+	}
+	END {
+		cutoff = NR
+		if (sig_idx > 0 && (NR - sig_idx) <= 4) {
+			attr_idx = 0
+			next1 = (sig_idx + 1 <= NR) ? lines[sig_idx + 1] : ""
+			sub(/\r$/, "", next1)
+			next2 = (sig_idx + 2 <= NR) ? lines[sig_idx + 2] : ""
+			sub(/\r$/, "", next2)
+			if (next1 == "---" && index(next2, "[aidevops.sh](https://aidevops.sh)") == 1) {
+				attr_idx = sig_idx + 2
+			} else if (next1 ~ /^<sub>.*\[aidevops\.sh\]\(https:\/\/aidevops\.sh\).*<\/sub>$/) {
+				attr_idx = sig_idx + 1
+			}
+			if (attr_idx > 0) {
+				tail_ok = 1
+				for (i = attr_idx + 1; i <= NR; i++) {
+					tail = lines[i]
+					sub(/\r$/, "", tail)
+					if (tail !~ /^[[:space:]]*$/) {
+						tail_ok = 0
+						break
+					}
+				}
+				attr = lines[attr_idx]
+				sub(/\r$/, "", attr)
+				gsub(/https:\/\/(aidevops\.sh|opencode\.ai|claude\.ai|docs\.anthropic\.com|anthropic\.com|openai\.com|cursor\.com|antigravity\.google|github\.com\/marcusquinn\/aidevops)/, "", attr)
+				if (tail_ok && attr !~ /https?:\/\//) {
+					cutoff = sig_idx - 1
+				}
+			}
+		}
+		for (i = 1; i <= cutoff; i++) {
+			print lines[i]
+		}
+	}
+	' <<<"$body"
 	return 0
 }
 
@@ -382,18 +427,40 @@ _priv_vendor_promo_signal() {
 		echo 0
 		return 0
 	fi
+	local excluded_re='[[:space:]](aidevops|macos|linux|ubuntu|debian|windows|docker|podman|opencode|claude|codex|antigravity|github|pulse|homebrew|node|python|bash|zsh|git|curl|tests?|this|that|it|my|our|a|an|the|local|locally|into)$'
 	local match_line=""
 	match_line=$(printf '%s\n' "$prose" |
-		grep -Eo "(^|[^A-Za-z])(I (work on|run|build|built|created|founded|maintain)|I('m| am) (a |the )?(founder|co-founder|creator|author|maintainer|developer|builder) (of|behind|at|for)|[Ww]e (build|built|run|maintain|operate))[[:space:]]+[A-Za-z0-9._-]+" 2>/dev/null || true)
-	if [[ -z "$match_line" ]]; then
-		echo 0
+		grep -Eo "(^|[^A-Za-z])(I (work on|build|built|created|founded|co-founded|maintain)|I('m| am) (a |the )?(founder|co-founder|creator|author|maintainer|developer|builder) (of|behind|at|for)|[Ww]e (build|built|maintain|operate))[[:space:]]+[A-Za-z0-9._-]+" 2>/dev/null |
+		sed -E 's/[.,;:!?]+$//' || true)
+	if [[ -n "$match_line" ]] && grep -Eviq "$excluded_re" <<<"$match_line"; then
+		echo 1
 		return 0
 	fi
-	if grep -Eviq '[[:space:]](aidevops|macos|linux|ubuntu|debian|windows|docker|podman|opencode|claude|codex|antigravity|github|pulse|homebrew|node|python|bash|zsh|git|curl|tests?|this|that|it|my|our|a|an|the|local|locally|into)$' <<<"$match_line"; then
-		echo 1
-	else
-		echo 0
+	# "I run <Brand>" / "We run <Brand>" is ordinary usage in bug reports (e.g.
+	# "I run Firefox"); only score it as vendor affiliation when the named
+	# product matches an external URL brand in the issue AND the prose makes an
+	# explicit integration proposal (e.g. #42293).
+	local run_matches=""
+	run_matches=$(printf '%s\n' "$prose" |
+		grep -Eo "(^|[^A-Za-z])(I|[Ww]e) run[[:space:]]+[A-Za-z0-9._-]+" 2>/dev/null |
+		sed -E 's/[.,;:!?]+$//' || true)
+	if [[ -n "$run_matches" ]] &&
+		grep -Eiq 'third-party tool integration|opt-in|would you (be open|approve|accept)|happy to (open|send|submit) (a |the )?pr|add .* (provider|helper|integration|preset|adapter|gateway|mcp server)' <<<"$prose"; then
+		local run_line run_token host brand
+		while IFS= read -r run_line; do
+			[[ -z "$run_line" ]] && continue
+			grep -Eiq "$excluded_re" <<<"$run_line" && continue
+			run_token=$(printf '%s' "${run_line##* }" | tr '[:upper:]' '[:lower:]')
+			while IFS= read -r host; do
+				brand=$(_priv_extract_brand_token "$host")
+				if [[ -n "$brand" && "$run_token" == "$brand" ]]; then
+					echo 1
+					return 0
+				fi
+			done <<<"$hosts"
+		done <<<"$run_matches"
 	fi
+	echo 0
 	return 0
 }
 
@@ -460,31 +527,28 @@ _priv_compute_score() {
 	local non_collab
 	non_collab=$(_priv_is_non_collaborator "$assoc")
 
-	local content_body
-	content_body=$(_priv_strip_signature_footer "$body")
-
 	local domain_max
-	domain_max=$(_priv_max_host_repetition "$content_body")
+	domain_max=$(_priv_max_host_repetition "$body")
 	local domain_signal=0
 	[[ "$domain_max" -ge "$DOMAIN_REPEAT_MIN" ]] && domain_signal=1
 
 	local patterns
-	patterns=$(_priv_count_pattern_matches "$content_body")
+	patterns=$(_priv_count_pattern_matches "$body")
 
 	local fileline
-	fileline=$(_priv_count_fileline_refs "$content_body")
+	fileline=$(_priv_count_fileline_refs "$body")
 	local fileline_signal=0
 	[[ "$fileline" -ge "$FILELINE_MIN" ]] && fileline_signal=1
 
 	local redirect_signal
-	redirect_signal=$(_priv_redirect_link_signal "$content_body")
+	redirect_signal=$(_priv_redirect_link_signal "$body")
 
 	local vendor_promo_signal
-	vendor_promo_signal=$(_priv_vendor_promo_signal "$content_body")
+	vendor_promo_signal=$(_priv_vendor_promo_signal "$body")
 
 	local campaign_signal=0
 	if [[ "$non_collab" -eq 1 && -n "$author" && ("$vendor_promo_signal" -eq 1 || "$domain_max" -ge 1) ]]; then
-		campaign_signal=$(_priv_author_promo_campaign_signal "$author" "$content_body")
+		campaign_signal=$(_priv_author_promo_campaign_signal "$author" "$body")
 	fi
 
 	local score=0

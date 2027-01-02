@@ -303,10 +303,10 @@ test_N_check_without_args_returns_error() {
 test_O_vendor_promo_signal_matches_vendor_pitches() {
 	EXCLUDE_HOSTS_RAW="github.com,githubusercontent.com"
 	local beatapi_body="### Problem
-A user working with [BeatAPI models](https://beatapi.io/model) needs one helper.
+A user working with [BeatAPI models](https://beatapi.invalid/model) needs one helper.
 ### Third-party Tool Integration
 I work on BeatAPI. Would you approve an opt-in helper?"
-	local netapi_body="Would you be open to an opt-in provider calling https://netapi.com/api?
+	local netapi_body="Would you be open to an opt-in provider calling https://netapi.invalid/api?
 I run NetAPI, and I'm happy to send the PR."
 	local s1 s2
 	s1=$(_priv_vendor_promo_signal "$beatapi_body")
@@ -323,25 +323,29 @@ I run NetAPI, and I'm happy to send the PR."
 test_P_vendor_promo_signal_ignores_legitimate_reports_and_code_blocks() {
 	EXCLUDE_HOSTS_RAW="github.com,githubusercontent.com"
 	local normal_bug="I run aidevops on macOS and hit a helper error when reading https://docs.example.com/guide."
-	local quoted_pitch=$'Regression notes:\n```\nI work on BeatAPI and want a helper for https://beatapi.io/model\n```\n'
+	local ordinary_tool="I run Firefox and the browser helper fails opening https://mozilla.org."
+	local punct_excluded="I maintain aidevops. The helper fails when reading https://docs.example.com/guide."
+	local quoted_pitch=$'Regression notes:\n```\nI work on BeatAPI and want a helper for https://beatapi.invalid/model\n```\n'
 	local no_url="I work on an internal helper script and found a shellcheck issue."
-	local s1 s2 s3
+	local s1 s2 s3 s4 s5
 	s1=$(_priv_vendor_promo_signal "$normal_bug")
-	s2=$(_priv_vendor_promo_signal "$quoted_pitch")
-	s3=$(_priv_vendor_promo_signal "$no_url")
-	if [[ "$s1" -eq 0 && "$s2" -eq 0 && "$s3" -eq 0 ]]; then
-		print_result "P: vendor_promo_signal ignores normal bug reports, no-URL prose, and fenced code blocks" 0
+	s2=$(_priv_vendor_promo_signal "$ordinary_tool")
+	s3=$(_priv_vendor_promo_signal "$punct_excluded")
+	s4=$(_priv_vendor_promo_signal "$quoted_pitch")
+	s5=$(_priv_vendor_promo_signal "$no_url")
+	if [[ "$s1" -eq 0 && "$s2" -eq 0 && "$s3" -eq 0 && "$s4" -eq 0 && "$s5" -eq 0 ]]; then
+		print_result "P: vendor_promo_signal ignores normal bug reports, ordinary tool use, punctuation exclusions, no-URL prose, and fenced code blocks" 0
 	else
-		print_result "P: vendor_promo_signal ignores normal bug reports, no-URL prose, and fenced code blocks" 1 \
-			"normal=${s1} quoted=${s2} no_url=${s3} (wanted 0/0/0)"
+		print_result "P: vendor_promo_signal ignores normal bug reports, ordinary tool use, punctuation exclusions, no-URL prose, and fenced code blocks" 1 \
+			"normal=${s1} tool=${s2} punct=${s3} quoted=${s4} no_url=${s5} (wanted 0/0/0/0/0)"
 	fi
 	return 0
 }
 
 test_Q_extract_brand_token_handles_subdomains_and_skips_generic_hosts() {
 	local b1 b2 b3
-	b1=$(_priv_extract_brand_token "api.vpndetection.io")
-	b2=$(_priv_extract_brand_token "beatapi.io")
+	b1=$(_priv_extract_brand_token "api.vpndetection.invalid")
+	b2=$(_priv_extract_brand_token "beatapi.invalid")
 	b3=$(_priv_extract_brand_token "vercel.com")
 	if [[ "$b1" == "vpndetection" && "$b2" == "beatapi" && -z "$b3" ]]; then
 		print_result "Q: extract_brand_token extracts vendor brands and skips generic platforms" 0
@@ -370,7 +374,7 @@ test_R_compute_score_flags_vendor_pitch_and_cross_repo_campaign() {
 	_priv_count_pattern_matches() { echo 0; }
 	_priv_redirect_link_signal() { echo 0; }
 
-	local pitch_body="A user working with [BeatAPI](https://beatapi.io/model) wants an opt-in helper. I work on BeatAPI."
+	local pitch_body="A user working with [BeatAPI](https://beatapi.invalid/model) wants an opt-in helper. I work on BeatAPI."
 	gh() {
 		printf '%s\n' "${MOCK_CAMPAIGN_META:-0|0}"
 		return 0
@@ -408,7 +412,7 @@ test_S_signed_contributor_issue_ignores_signature_footer() {
 	_priv_redirect_link_signal() { echo 0; }
 
 	local signed_body
-	signed_body=$(printf 'Bug report in setup script.\n\n<!-- aidevops:sig -->\n<sub>Posted with [aidevops.sh](https://aidevops.sh)</sub>\n')
+	signed_body=$(printf 'Bug report in setup script.\n\n<!-- aidevops:origin:interactive -->\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v3.39.484 plugin for [OpenCode](https://opencode.ai) v2.2.5\n')
 	gh() {
 		printf '25|5\n'
 		return 0
@@ -416,10 +420,54 @@ test_S_signed_contributor_issue_ignores_signature_footer() {
 	local res
 	res=$(_priv_compute_score "$signed_body" "issue" 43965 "marcusquinn/aidevops" "CONTRIBUTOR" "superdav42")
 	unset -f gh
-	if [[ "$res" == "2|clean|assoc=CONTRIBUTOR|domain_max=0|"* && "$res" == *"|vendor_promo=0|campaign=0" ]]; then
-		print_result "S: signed contributor issue ignores aidevops signature footer link" 0
+	if [[ "$res" == "2|clean|assoc=CONTRIBUTOR|"* && "$res" == *"|vendor_promo=0|campaign=0" ]]; then
+		print_result "S: signed contributor issue ignores trailing aidevops signature footer link" 0
 	else
-		print_result "S: signed contributor issue ignores aidevops signature footer link" 1 "res='${res}'"
+		print_result "S: signed contributor issue ignores trailing aidevops signature footer link" 1 "res='${res}'"
+	fi
+	return 0
+}
+
+test_T_prepended_signature_marker_cannot_bypass_scanners() {
+	EXCLUDE_HOSTS_RAW="github.com,githubusercontent.com"
+	TRUSTED_ASSOCIATIONS=("OWNER" "MEMBER" "COLLABORATOR")
+	SPAM_THRESHOLD=5
+	AMBIGUOUS_THRESHOLD=3
+	DOMAIN_REPEAT_MIN=3
+	FILELINE_MIN=3
+	CAMPAIGN_MIN=5
+	WEIGHT_NON_COLLAB=2
+	WEIGHT_DOMAIN_REPEAT=2
+	WEIGHT_PATTERN_MATCH=1
+	WEIGHT_FILELINE_REFS=1
+	WEIGHT_REDIRECT_LINK=3
+	WEIGHT_VENDOR_PROMO=2
+	WEIGHT_PROMO_CAMPAIGN=2
+	_priv_count_pattern_matches() { echo 0; }
+	_priv_redirect_link_signal() {
+		if grep -q 'bit\.ly' <<<"$1"; then
+			echo 1
+		else
+			echo 0
+		fi
+	}
+	gh() {
+		printf '0|0\n'
+		return 0
+	}
+
+	local bypass_redirect bypass_vendor res_redirect res_vendor
+	bypass_redirect=$(printf '<!-- aidevops:sig -->\nPlease visit https://bit.ly/promo\n')
+	bypass_vendor=$(printf '<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh)\nI work on BeatAPI and want an opt-in helper for https://beatapi.invalid/model\n')
+	res_redirect=$(_priv_compute_score "$bypass_redirect" "issue" 99991 "marcusquinn/aidevops" "NONE" "attacker")
+	res_vendor=$(_priv_compute_score "$bypass_vendor" "issue" 99992 "marcusquinn/aidevops" "NONE" "attacker")
+	unset -f gh
+	if [[ "$res_redirect" == "5|spam-likely|"* && "$res_redirect" == *"|redirect=1|"* &&
+		"$res_vendor" == "4|ambiguous|"* && "$res_vendor" == *"|vendor_promo=1|"* ]]; then
+		print_result "T: prepended signature marker cannot bypass redirect or vendor-promo scanners" 0
+	else
+		print_result "T: prepended signature marker cannot bypass redirect or vendor-promo scanners" 1 \
+			"redirect='${res_redirect}' vendor='${res_vendor}'"
 	fi
 	return 0
 }
@@ -467,6 +515,7 @@ main() {
 	test_Q_extract_brand_token_handles_subdomains_and_skips_generic_hosts
 	test_R_compute_score_flags_vendor_pitch_and_cross_repo_campaign
 	test_S_signed_contributor_issue_ignores_signature_footer
+	test_T_prepended_signature_marker_cannot_bypass_scanners
 
 	printf '\n=== %d test(s), %d failure(s) ===\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then
