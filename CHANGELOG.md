@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.504] - 2027-01-02
+
+### Fixed
+
+- repair sensitive-temp triage comment posting, shape/stream failures, and vendor promo detection (#43972)
+- canonicalize macOS validator temp HOME and snapshot_dir with pwd -P (#43969)
+
 ## [3.39.503] - 2027-01-02
 
 ### Fixed
