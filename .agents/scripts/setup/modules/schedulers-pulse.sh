@@ -360,7 +360,7 @@ _persist_pulse_runtime_path() {
 
 _pulse_clear_canary_negative_cache() {
 	local _state_dir="${AIDEVOPS_HEADLESS_RUNTIME_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}"
-	rm -f "${_state_dir}/canary-last-fail" "${_state_dir}/canary-last-fail.reason" 2>/dev/null || true
+	rm -f "${_state_dir}/canary-last-fail" "${_state_dir}/canary-last-fail.reason" "${_state_dir}/canary-last-fail.detail" 2>/dev/null || true
 	return 0
 }
 

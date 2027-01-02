@@ -15,6 +15,7 @@ from headless_runtime_provider_events import (
     plaintext_auth_error,
     plaintext_model_unavailable,
     provider_event_record,
+    strip_ansi,
     structured_model_not_found,
     structured_model_unavailable,
     structured_quota_error,
@@ -58,9 +59,16 @@ def structured_api_error(obj):
     }
 
 
+def _classify_plaintext_line(line):
+    clean = strip_ansi(line).strip()
+    if not clean or clean.startswith("{"):
+        return None
+    return ("plaintext", clean) if trusted_plaintext(clean) else None
+
+
 def classify_line(line):
     if not line.startswith("{"):
-        return ("plaintext", line) if trusted_plaintext(line) else None
+        return _classify_plaintext_line(line)
     try:
         obj = json.loads(line)
     except Exception:

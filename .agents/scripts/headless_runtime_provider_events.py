@@ -2,10 +2,18 @@
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
 """OpenCode v2 top-level `provider.<kind>` error events and model-unavailable
-classification helpers (GH#42641 / GH#42649 / GH#43693 / GH#43919).
+classification helpers (GH#42641 / GH#42649 / GH#43693 / GH#43919 / GH#43965).
 """
 
 import re
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def strip_ansi(text):
+    """Remove ANSI CSI escape sequences emitted by OpenCode V2 CLI stderr."""
+    return _ANSI_ESCAPE_RE.sub("", text)
+
 
 CODEX_ENTITLEMENT_TEXT = "is not supported when using codex with a chatgpt account"
 MODEL_UNAVAILABLE_TOKENS = (
@@ -27,6 +35,10 @@ _MODEL_NOT_FOUND_LINE_RE = re.compile(
 )
 _MODEL_NOT_FOUND_PLAIN_RE = re.compile(
     r"(?:^|\n|message=[\"'])model not found:\s+[a-z0-9._-]+/[a-z0-9._:/-]+(?:\.|\s|[\"']|$)",
+    re.I,
+)
+_MODEL_UNAVAILABLE_CLI_RE = re.compile(
+    r"^(?:error:\s*)?model unavailable(?::\s+[a-z0-9._-]+/[a-z0-9._:/-]+|\s*)$",
     re.I,
 )
 QUOTA_EVENT_NAMES = (
@@ -77,6 +89,7 @@ TRUSTED_PLAINTEXT_PATTERNS = (
     ),
     re.compile(r"^forbidden: request was blocked by a gateway or proxy\.?", re.I),
     _MODEL_NOT_FOUND_LINE_RE,
+    _MODEL_UNAVAILABLE_CLI_RE,
     re.compile(r"^(?:error:\s*)?providermodelnotfounderror(?::|\s|$)", re.I),
     re.compile(r"^(?:error:\s*)?provider\.auth(?::|\s|$)", re.I),
 )
@@ -223,9 +236,18 @@ def structured_model_unavailable(record, details):
 _MODEL_UNAVAILABLE_PLAIN_TOKENS = ("model_not_found", "model_unavailable", "model unavailable")
 
 
+def _plaintext_model_not_found_result(text):
+    if _MODEL_NOT_FOUND_PLAIN_RE.search(text) or "providermodelnotfounderror" in text:
+        return "model_unavailable", "model_unavailable", "404", "trusted_model_unavailable|provider_model_not_found"
+    if any(_MODEL_UNAVAILABLE_CLI_RE.match(line.strip()) for line in text.splitlines()):
+        return "model_unavailable", "model_unavailable", "404", "trusted_model_unavailable|opencode_v2_cli"
+    return None
+
+
 def plaintext_model_unavailable(text):
-    """GH#36698 / GH#42649 / GH#43693: recognize Codex entitlement, OpenCode
-    ProviderModelNotFoundError / 'Model not found: provider/model', and trusted
+    """GH#36698 / GH#42649 / GH#43693 / GH#43965: recognize Codex entitlement,
+    OpenCode ProviderModelNotFoundError / 'Model not found: provider/model',
+    OpenCode V2 CLI 'Error: Model unavailable: provider/model', and trusted
     runtime/canary plaintext 404/400 model-unavailable or provider.no-route
     lines while keeping 403 as access_denied.
     """
@@ -233,8 +255,9 @@ def plaintext_model_unavailable(text):
         return "model_unavailable", "model_unavailable", "400", "trusted_model_unavailable|codex_entitlement"
     if re.search(r"\b403\b", text):
         return None
-    if _MODEL_NOT_FOUND_PLAIN_RE.search(text) or "providermodelnotfounderror" in text:
-        return "model_unavailable", "model_unavailable", "404", "trusted_model_unavailable|provider_model_not_found"
+    direct = _plaintext_model_not_found_result(text)
+    if direct is not None:
+        return direct
     status = None
     has_token = any(token in text for token in _MODEL_UNAVAILABLE_PLAIN_TOKENS)
     is_404 = bool(re.search(r"\b404\b", text)) or "model unavailable:" in text

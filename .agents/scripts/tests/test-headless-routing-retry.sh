@@ -819,4 +819,73 @@ fi
 	[[ "$cmd_run_next_model" == "anthropic/claude-opus-5-5" ]]
 )
 
+# GH#43965: OpenCode V2 ANSI 'Error: Model unavailable: provider/model' canary
+# failure classifies as model_unavailable (backing off only that model, never
+# poisoning the 90s negative cache, and reporting reason on explicit retry);
+# non-model_unavailable failures persist and surface canary-last-fail.detail
+# and clear it on canary pass.
+(
+	# shellcheck source=../shared-constants.sh
+	source "${SCRIPTS_DIR}/shared-constants.sh"
+	# shellcheck source=../headless-runtime-lib.sh
+	source "${SCRIPTS_DIR}/headless-runtime-lib.sh"
+	# shellcheck source=../headless-runtime-canary.sh
+	source "${SCRIPTS_DIR}/headless-runtime-canary.sh"
+	v2_home="${fixture_dir}/v2-canary-detail-home"
+	mkdir -p "${v2_home}/.local/share/opencode" "${v2_home}/.aidevops/.agent-workspace/headless-runtime"
+	export HOME="$v2_home"
+	export OPENCODE_AUTH_FILE="${v2_home}/.local/share/opencode/auth.json"
+	export STATE_DIR="${v2_home}/.aidevops/.agent-workspace/headless-runtime"
+	export STATE_DB="${STATE_DIR}/state.db"
+	export MODEL_AVAILABILITY_HELPER="/nonexistent/model-availability-helper.sh"
+	printf '%s\n' '{"openai":{"type":"api","key":"test-openai"}}' >"$OPENCODE_AUTH_FILE"
+	init_state_db
+	get_auth_signature() {
+		printf 'sig-%s' "$1"
+		return 0
+	}
+	provider_oauth_pool_available() { return 0; }
+	_headless_agy_exclusion_reason() { return 1; }
+
+	fail_cache="${STATE_DIR}/canary-last-fail"
+	fail_reason="${fail_cache}.reason"
+	fail_detail="${fail_cache}.detail"
+	pass_cache="${STATE_DIR}/canary-last-pass"
+
+	# 1) V2 ANSI Model unavailable -> model_unavailable, backoff recorded, negative cache bypassed,
+	#    and explicit model retry surfaces reason=model_unavailable.
+	v2_out="${fixture_dir}/v2-unavail.out"
+	printf '\033[91m\033[1mError: \033[0mModel unavailable: openai/gpt-6.3-astra\n' >"$v2_out"
+	_record_canary_failure "$v2_out" 1 "openai/gpt-6.3-astra" "$fail_cache" "$fail_reason" >/dev/null 2>&1
+	[[ "$(cat "$fail_reason")" == "model_unavailable" ]]
+	[[ "$(cat "$fail_detail")" == *"model=openai/gpt-6.3-astra"* && "$(cat "$fail_detail")" == *"Error: Model unavailable: openai/gpt-6.3-astra"* ]]
+	if _canary_negative_cache_is_active "$fail_cache" "$fail_reason" >/dev/null 2>&1; then
+		exit 1
+	fi
+	explicit_warn=""
+	explicit_rc=0
+	explicit_warn=$(_choose_model_explicit "openai/gpt-6.3-astra" "worker" 2>&1) || explicit_rc=$?
+	[[ "$explicit_rc" -eq 75 ]]
+	[[ "$explicit_warn" == *"openai/gpt-6.3-astra is currently backed off (reason=model_unavailable, until="* ]]
+	[[ "$explicit_warn" == *"verify model catalogue/entitlement or choose another model"* ]]
+
+	# 2) Non-model_unavailable failure (e.g. inconclusive) triggers negative cache
+	#    and surfaces the original model + failure detail; pass clears detail too.
+	inc_out="${fixture_dir}/v2-inconclusive.out"
+	printf '\033[31mUnexpected socket reset during handshake\033[0m\n' >"$inc_out"
+	_record_canary_failure "$inc_out" 1 "openai/gpt-6-luna" "$fail_cache" "$fail_reason" >/dev/null 2>&1
+	[[ "$(cat "$fail_reason")" == "inconclusive" ]]
+	neg_warn=""
+	neg_warn=$(_canary_negative_cache_is_active "$fail_cache" "$fail_reason" 2>&1)
+	[[ "$neg_warn" == *"Canary negative cache active"* ]]
+	[[ "$neg_warn" == *"reason=inconclusive"* ]]
+	[[ "$neg_warn" == *"model=openai/gpt-6-luna"* ]]
+	[[ "$neg_warn" == *"Unexpected socket reset during handshake"* ]]
+
+	ok_out="${fixture_dir}/v2-pass.out"
+	printf 'Four\n' >"$ok_out"
+	_canary_output_is_success "$ok_out" "$pass_cache" "$fail_cache" "$fail_reason" 0
+	[[ ! -f "$fail_cache" && ! -f "$fail_reason" && ! -f "$fail_detail" ]]
+)
+
 printf 'PASS: headless routing exhausts bounded same-tier provider candidates\n'

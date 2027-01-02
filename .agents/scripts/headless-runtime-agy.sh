@@ -330,6 +330,17 @@ _headless_agy_canary() {
 		mkdir -p "$STATE_DIR" 2>/dev/null || true
 		date +%s >"${STATE_DIR}/canary-last-fail" 2>/dev/null || true
 		printf '%s\n' "$_HEADLESS_AGY_REASON_MODEL_UNAVAILABLE" >"${STATE_DIR}/canary-last-fail.reason" 2>/dev/null || true
+		if declare -F _canary_extract_failure_detail >/dev/null 2>&1; then
+			local agy_detail=""
+			agy_detail=$(_canary_extract_failure_detail "$preflight_tmp" "$model")
+			if [[ -n "$agy_detail" ]]; then
+				printf '%s\n' "$agy_detail" >"${STATE_DIR}/canary-last-fail.detail" 2>/dev/null || true
+			else
+				rm -f "${STATE_DIR}/canary-last-fail.detail" 2>/dev/null || true
+			fi
+		else
+			rm -f "${STATE_DIR}/canary-last-fail.detail" 2>/dev/null || true
+		fi
 		if declare -F _record_canary_provider_backoff >/dev/null 2>&1; then
 			_record_canary_provider_backoff "$model" "$_HEADLESS_AGY_REASON_MODEL_UNAVAILABLE" "$preflight_tmp"
 		fi

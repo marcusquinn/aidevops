@@ -11,6 +11,7 @@ import {
 } from "./model-routing.mjs";
 import { loadDelegatedDomainKnowledge } from "./agent-loader.mjs";
 import { SPECIALIST_ADVISOR, validateSpecialistRequest } from "./specialist-advisor.mjs";
+import { specialistCatalogueGap } from "./specialist-advisor-catalogue.mjs";
 import { NAMED_MODEL_REVIEW, routeNamedModelMessage } from "./named-model-review.mjs";
 import { loadChildSessionWithParent, routeCreativeMessage } from "./subagent-parent-routing.mjs";
 import { BROWSER_AGENT, routeBrowserDelegate } from "./browser-delegate-routing.mjs";
@@ -110,11 +111,15 @@ async function checkSpecialistAvailability(context, policy) {
   if (!providerState) {
     throw new Error(`[aidevops] Specialist advisory route unavailable: unable to read provider state for ${model}. No automatic substitute is authorized; retain the evidence and use the declared blocker or user-escalation path.`);
   }
+  const availability = context.resolveAvailability?.() || {};
   const available = selectConnectedRoutingCandidate(
-    routing, "thinking", providerState, undefined,
-    context.resolveAvailability?.() || {},
+    routing, "thinking", providerState, undefined, availability,
   );
   if (!available) {
+    const catalogueGap = specialistCatalogueGap(providerState, model, routing, availability);
+    if (catalogueGap) {
+      throw new Error(`[aidevops] Specialist advisory route unavailable: ${catalogueGap}. No automatic substitute is authorized; upgrade OpenCode or choose a model under specialist_advisor in ~/.aidevops/agents/custom/configs/model-routing-table.json.`);
+    }
     throw new Error(`[aidevops] Specialist advisory route unavailable: ${model} is not available for the connected account or locality policy. No automatic substitute is authorized; retain the evidence and use the declared blocker or user-escalation path.`);
   }
 }

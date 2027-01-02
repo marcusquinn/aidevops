@@ -732,6 +732,8 @@ ON CONFLICT(provider) DO UPDATE SET
 backoff_active_for_key() {
 	local key="$1"
 	local provider="$2"
+	_HRP_LAST_BACKOFF_REASON=""
+	_HRP_LAST_BACKOFF_RETRY_AFTER=""
 	local row stored_reason stored_retry_after stored_signature current_signature
 	row=$(db_query "SELECT reason || '|' || retry_after || '|' || auth_signature FROM provider_backoff WHERE provider = '$(sql_escape "$key")';")
 	if [[ -z "$row" ]]; then
@@ -757,6 +759,8 @@ backoff_active_for_key() {
 		fi
 	fi
 
+	_HRP_LAST_BACKOFF_REASON="$stored_reason"
+	_HRP_LAST_BACKOFF_RETRY_AFTER="$stored_retry_after"
 	return 0
 }
 
