@@ -10,12 +10,18 @@ from profile_harness_metrics.external_bridge import (
     collect_external_sessions,
     merge_external_incremental,
 )
-from profile_harness_metrics.rollup import collect_combined_usage
+from profile_harness_metrics.rollup import (
+    UsageQueryOptions,
+    collect_combined_usage,
+    collect_combined_usage_with_options,
+)
 
 __all__ = [
     "HARNESS_LABELS",
+    "UsageQueryOptions",
     "append_external_sessions",
     "collect_combined_usage",
+    "collect_combined_usage_with_options",
     "collect_external_sessions",
     "merge_external_incremental",
 ]

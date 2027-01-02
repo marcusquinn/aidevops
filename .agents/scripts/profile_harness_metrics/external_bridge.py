@@ -94,21 +94,29 @@ def append_external_sessions(
     return found_any
 
 
+def _external_sessions_budget_s() -> float:
+    raw = os.environ.get("PROFILE_HARNESS_SESSIONS_BUDGET_S", "").strip()
+    if raw:
+        try:
+            parsed = float(raw)
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return 60.0
+
+
 def merge_external_incremental(
-    home: Path,
-    db_path: str,
-    state_file: str,
-    rows: list[dict[str, Any]],
-    since: int,
-    *,
-    budget_s: float | None = None,
+    home: Path, db_path: str, state_file: str, rows: list[dict[str, Any]], since: int,
 ) -> bool:
     """Merge non-OpenCode harness sessions into incremental all-dir rows."""
     if db_path or os.environ.get("PROFILE_HARNESS_USAGE_DISABLED") == "1":
         return False
     seen = {str(row["session_id"]) for row in rows}
     found = False
-    for item in collect_external_sessions(home, cache_db=_external_cache_db(state_file), budget_s=budget_s):
+    for item in collect_external_sessions(
+        home, cache_db=_external_cache_db(state_file), budget_s=_external_sessions_budget_s(),
+    ):
         if int(item.get("last") or 0) >= since:
             found = True
             sid = str(item["session_id"])

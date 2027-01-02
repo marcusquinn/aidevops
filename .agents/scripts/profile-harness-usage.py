@@ -16,7 +16,8 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from profile_harness_metrics import (  # noqa: E402
-    collect_combined_usage,
+    UsageQueryOptions,
+    collect_combined_usage_with_options,
     collect_external_sessions,
 )
 
@@ -64,12 +65,14 @@ def main(argv: list[str] | None = None) -> int:
     budget_s = _resolve_budget(args.budget_s)
     if args.command == "usage":
         obs_rollup = Path(args.obs_rollup_db).expanduser() if args.obs_rollup_db else None
-        payload = collect_combined_usage(
+        payload = collect_combined_usage_with_options(
             home,
-            obs_rollup_db=obs_rollup,
-            cache_db=cache_db,
-            exclude_opencode_v2=args.exclude_opencode_v2,
-            budget_s=budget_s,
+            UsageQueryOptions(
+                obs_rollup_db=obs_rollup,
+                cache_db=cache_db,
+                exclude_opencode_v2=args.exclude_opencode_v2,
+                budget_s=budget_s,
+            ),
         )
         print(json.dumps(payload, separators=(",", ":")))
         return 0

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,17 @@ from profile_harness_metrics.common import (
     readonly_sqlite,
     to_int,
 )
+
+
+@dataclass(frozen=True)
+class UsageQueryOptions:
+    """Optional overrides for combined multi-harness usage collection."""
+
+    obs_rollup_db: Path | None = None
+    cache_db: Path | None = None
+    now_utc: dt.datetime | None = None
+    exclude_opencode_v2: bool = False
+    budget_s: float | None = None
 
 
 def _empty_bucket() -> dict[str, Any]:
@@ -52,16 +64,10 @@ def _add_to_bucket(bucket: dict[str, Any], row: UsageRow) -> None:
 
 
 def _finalize_model_rows(buckets: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    all_sessions: set[str] = set()
-    for b in buckets.values():
-        all_sessions.update(b["sessions"])
+    all_sessions = {sid for b in buckets.values() for sid in b["sessions"]}
     total_sessions = len(all_sessions)
-    result: list[dict[str, Any]] = []
-    for model, b in buckets.items():
-        if b["requests"] <= 0:
-            continue
-        session_hours = round(b["duration_ms"] / 3600000.0, 3) if b["duration_invalid"] == 0 else None
-        result.append({
+    result = [
+        {
             "model": model,
             "requests": b["requests"],
             "input_tokens": b["input_tokens"],
@@ -70,33 +76,43 @@ def _finalize_model_rows(buckets: dict[str, dict[str, Any]]) -> list[dict[str, A
             "cache_write_tokens": b["cache_write_tokens"],
             "session_count": len(b["sessions"]),
             "total_session_count": total_sessions,
-            "session_hours": session_hours,
+            "session_hours": round(b["duration_ms"] / 3600000.0, 3) if b["duration_invalid"] == 0 else None,
             "cost_total": 0.0,
-        })
+        }
+        for model, b in buckets.items()
+        if b["requests"] > 0
+    ]
     result.sort(key=lambda item: (-item["requests"], item["model"]))
     return result
+
+
+def _bucket_tokens(bucket: dict[str, Any]) -> int:
+    return (
+        bucket["input_tokens"]
+        + bucket["output_tokens"]
+        + bucket["cache_read_tokens"]
+        + bucket["cache_write_tokens"]
+    )
 
 
 def _finalize_harness_rows(
     recent_by_h: dict[str, dict[str, Any]], all_by_h: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for harness, all_b in all_by_h.items():
-        if all_b["requests"] <= 0:
-            continue
-        rec_b = recent_by_h.get(harness) or _empty_bucket()
-        rec_tokens = rec_b["input_tokens"] + rec_b["output_tokens"] + rec_b["cache_read_tokens"] + rec_b["cache_write_tokens"]
-        all_tokens = all_b["input_tokens"] + all_b["output_tokens"] + all_b["cache_read_tokens"] + all_b["cache_write_tokens"]
-        rows.append({
+    rows = [
+        {
             "harness": harness,
             "label": HARNESS_LABELS.get(harness, harness),
             "requests_30d": rec_b["requests"],
-            "tokens_30d": rec_tokens,
+            "tokens_30d": _bucket_tokens(rec_b),
             "sessions_30d": len(rec_b["sessions"]),
             "requests_all": all_b["requests"],
-            "tokens_all": all_tokens,
+            "tokens_all": _bucket_tokens(all_b),
             "sessions_all": len(all_b["sessions"]),
-        })
+        }
+        for harness, all_b in all_by_h.items()
+        if all_b["requests"] > 0
+        for rec_b in (recent_by_h.get(harness) or _empty_bucket(),)
+    ]
     rows.sort(key=lambda item: (-item["requests_all"], item["harness"]))
     return rows
 
@@ -119,9 +135,7 @@ def _usage_row_from_db_tuple(
     )
 
 
-def _read_obs_rollup_rows(
-    obs_rollup_db: Path | None, v2_sids: set[str],
-) -> tuple[list[UsageRow], set[str]]:
+def _read_obs_rollup_rows(obs_rollup_db: Path | None, v2_sids: set[str]) -> tuple[list[UsageRow], set[str]]:
     conn = readonly_sqlite(obs_rollup_db, timeout=3.0) if obs_rollup_db is not None else None
     if conn is None:
         return [], set()
@@ -175,14 +189,59 @@ def _cache_usage_tables(conn: sqlite3.Connection) -> tuple[str, ...]:
     return tuple(tbl for tbl in ("harness_usage", "harness_usage_pending") if tbl in found)
 
 
+_V2_ARCHIVE_SIDS_SQL: dict[str, str] = {
+    "harness_usage": "SELECT DISTINCT source_path, session_id FROM harness_usage WHERE harness = 'opencode-v2'",
+    "harness_usage_pending": (
+        "SELECT DISTINCT source_path, session_id FROM harness_usage_pending WHERE harness = 'opencode-v2'"
+    ),
+}
+
+_READ_USAGE_SQL: dict[str, str] = {
+    "harness_usage": (
+        "SELECT source_path, harness, hour, model_id, session_id, requests, "
+        "tokens_input, tokens_output, tokens_cache_read, tokens_cache_write, "
+        "duration_ms, duration_invalid FROM harness_usage"
+    ),
+    "harness_usage_pending": (
+        "SELECT source_path, harness, hour, model_id, session_id, requests, "
+        "tokens_input, tokens_output, tokens_cache_read, tokens_cache_write, "
+        "duration_ms, duration_invalid FROM harness_usage_pending"
+    ),
+}
+
+
 def _v2_archive_session_ids(conn: sqlite3.Connection, tables: tuple[str, ...]) -> set[str]:
-    sids: set[str] = set()
-    for table in tables:
-        query = f"SELECT DISTINCT source_path, session_id FROM {table} WHERE harness = 'opencode-v2'"  # nosec B608
-        for source_path, sid in conn.execute(query):
-            if sid and _is_v2_archive_source(str(source_path or "")):
-                sids.add(str(sid))
-    return sids
+    return {
+        str(sid)
+        for table in tables
+        for source_path, sid in conn.execute(_V2_ARCHIVE_SIDS_SQL[table])
+        if sid and _is_v2_archive_source(str(source_path or ""))
+    }
+
+
+def _skip_v2_usage_row(
+    source_path: str, sid: str, obs_sids: set[str], archive_sids: set[str], exclude_v2: bool,
+) -> bool:
+    if exclude_v2 or sid in obs_sids:
+        return True
+    return sid in archive_sids and not _is_v2_archive_source(source_path)
+
+
+def _read_usage_table(
+    conn: sqlite3.Connection,
+    table: str,
+    filters: tuple[set[str], set[str], bool],
+) -> list[UsageRow]:
+    obs_sids, archive_sids, exclude_v2 = filters
+    rows: list[UsageRow] = []
+    for rec in conn.execute(_READ_USAGE_SQL[table]):
+        source_path, harness, sid = str(rec[0] or ""), str(rec[1] or ""), str(rec[4] or "")
+        if harness == "opencode-v2" and _skip_v2_usage_row(source_path, sid, obs_sids, archive_sids, exclude_v2):
+            continue
+        model = normalize_model(str(rec[3] or ""), harness)
+        if not is_synthetic_model(model):
+            rows.append(_usage_row_from_db_tuple(harness, rec[2], model, sid, rec[5:12]))
+    return rows
 
 
 def _read_cache_usage_rows(
@@ -191,81 +250,30 @@ def _read_cache_usage_rows(
     if conn is None:
         return []
     tables = _cache_usage_tables(conn)
-    if not tables:
-        return []
-    archive_v2_sids = set() if exclude_opencode_v2 else _v2_archive_session_ids(conn, tables)
+    archive_sids = set() if exclude_opencode_v2 else _v2_archive_session_ids(conn, tables)
     rows: list[UsageRow] = []
     for table in tables:
-        query = (
-            "SELECT source_path, harness, hour, model_id, session_id, requests, "
-            "tokens_input, tokens_output, tokens_cache_read, tokens_cache_write, "
-            f"duration_ms, duration_invalid FROM {table}"  # nosec B608
-        )
-        for rec in conn.execute(query):
-            source_path, harness, sid = str(rec[0] or ""), str(rec[1] or ""), str(rec[4] or "")
-            if harness == "opencode-v2":
-                if exclude_opencode_v2 or sid in obs_sids:
-                    continue
-                if sid in archive_v2_sids and not _is_v2_archive_source(source_path):
-                    continue
-            model = normalize_model(str(rec[3] or ""), harness)
-            if not is_synthetic_model(model):
-                rows.append(_usage_row_from_db_tuple(harness, rec[2], model, sid, rec[5:12]))
+        rows.extend(_read_usage_table(conn, table, (obs_sids, archive_sids, exclude_opencode_v2)))
     return rows
 
 
-def collect_combined_usage(
-    home: Path,
-    obs_rollup_db: Path | None = None,
-    cache_db: Path | None = None,
-    now_utc: dt.datetime | None = None,
-    exclude_opencode_v2: bool = False,
-    budget_s: float | None = None,
-) -> dict[str, Any]:
-    """Return merged ``{status, cache_status, week, recent, all, harnesses}``."""
-    conn, cache_status = refresh_cache_with_status(
-        home,
-        cache_db or default_cache_db(home, obs_rollup_db),
-        include_opencode_v2=not exclude_opencode_v2,
-        budget_s=budget_s,
-    )
-    if cache_status in (CACHE_STATUS_INCOMPLETE, CACHE_STATUS_ERROR):
-        if conn is not None:
-            conn.close()
-        return {
-            "status": "incomplete",
-            "cache_status": cache_status,
-            "week": [],
-            "recent": [],
-            "all": [],
-            "harnesses": [],
-        }
-    try:
-        v2_sids = _known_v2_session_ids(conn)
-        obs_rows, obs_sids = _read_obs_rollup_rows(obs_rollup_db, v2_sids)
-        harness_rows = _read_cache_usage_rows(conn, obs_sids, exclude_opencode_v2=exclude_opencode_v2)
-    finally:
-        if conn is not None:
-            conn.close()
-
-    now = now_utc or dt.datetime.now(UTC)
-    cutoff_hour_7d = (now - dt.timedelta(days=7)).strftime("%Y-%m-%dT%H")
-    cutoff_hour_30d = (now - dt.timedelta(days=30)).strftime("%Y-%m-%dT%H")
+def _aggregate_usage_rows(rows: list[UsageRow], now: dt.datetime, cache_status: str) -> dict[str, Any]:
+    cutoff_7d = (now - dt.timedelta(days=7)).strftime("%Y-%m-%dT%H")
+    cutoff_30d = (now - dt.timedelta(days=30)).strftime("%Y-%m-%dT%H")
     models_7d: dict[str, dict[str, Any]] = {}
     models_30d: dict[str, dict[str, Any]] = {}
     models_all: dict[str, dict[str, Any]] = {}
     harnesses_30d: dict[str, dict[str, Any]] = {}
     harnesses_all: dict[str, dict[str, Any]] = {}
-
-    for row in obs_rows + harness_rows:
+    for row in rows:
         _add_to_bucket(models_all.setdefault(row.model, _empty_bucket()), row)
         _add_to_bucket(harnesses_all.setdefault(row.harness, _empty_bucket()), row)
-        if row.hour and row.hour >= cutoff_hour_30d:
-            _add_to_bucket(models_30d.setdefault(row.model, _empty_bucket()), row)
-            _add_to_bucket(harnesses_30d.setdefault(row.harness, _empty_bucket()), row)
-            if row.hour >= cutoff_hour_7d:
-                _add_to_bucket(models_7d.setdefault(row.model, _empty_bucket()), row)
-
+        if not row.hour or row.hour < cutoff_30d:
+            continue
+        _add_to_bucket(models_30d.setdefault(row.model, _empty_bucket()), row)
+        _add_to_bucket(harnesses_30d.setdefault(row.harness, _empty_bucket()), row)
+        if row.hour >= cutoff_7d:
+            _add_to_bucket(models_7d.setdefault(row.model, _empty_bucket()), row)
     return {
         "status": "ok",
         "cache_status": cache_status,
@@ -274,3 +282,45 @@ def collect_combined_usage(
         "all": _finalize_model_rows(models_all),
         "harnesses": _finalize_harness_rows(harnesses_30d, harnesses_all),
     }
+
+
+def collect_combined_usage_with_options(
+    home: Path, options: UsageQueryOptions | None = None,
+) -> dict[str, Any]:
+    """Return merged ``{status, cache_status, week, recent, all, harnesses}``."""
+    opts = options or UsageQueryOptions()
+    conn, cache_status = refresh_cache_with_status(
+        home,
+        opts.cache_db or default_cache_db(home, opts.obs_rollup_db),
+        include_opencode_v2=not opts.exclude_opencode_v2,
+        budget_s=opts.budget_s,
+    )
+    try:
+        if cache_status in (CACHE_STATUS_INCOMPLETE, CACHE_STATUS_ERROR):
+            return {"status": "incomplete", "cache_status": cache_status, "week": [], "recent": [], "all": [], "harnesses": []}
+        v2_sids = _known_v2_session_ids(conn)
+        obs_rows, obs_sids = _read_obs_rollup_rows(opts.obs_rollup_db, v2_sids)
+        harness_rows = _read_cache_usage_rows(conn, obs_sids, exclude_opencode_v2=opts.exclude_opencode_v2)
+    finally:
+        if conn is not None:
+            conn.close()
+    return _aggregate_usage_rows(obs_rows + harness_rows, opts.now_utc or dt.datetime.now(UTC), cache_status)
+
+
+def collect_combined_usage(
+    home: Path,
+    obs_rollup_db: Path | None = None,
+    cache_db: Path | None = None,
+    now_utc: dt.datetime | None = None,
+    exclude_opencode_v2: bool = False,
+) -> dict[str, Any]:
+    """Return merged ``{status, cache_status, week, recent, all, harnesses}`` across local harnesses."""
+    return collect_combined_usage_with_options(
+        home,
+        UsageQueryOptions(
+            obs_rollup_db=obs_rollup_db,
+            cache_db=cache_db,
+            now_utc=now_utc,
+            exclude_opencode_v2=exclude_opencode_v2,
+        ),
+    )

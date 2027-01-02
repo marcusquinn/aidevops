@@ -7,7 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from profile_harness_metrics.antigravity_discover import discover_sources
+from profile_harness_metrics.antigravity_discover import discover_sources, load_summaries_for_ids
 from profile_harness_metrics.common import (
     STEP_DURATION_CAP_MS,
     ParsedSource,
@@ -26,7 +26,27 @@ from profile_harness_metrics.intervals import (
     parse_ts_ms,
 )
 
-__all__ = ["discover_sources", "parse_source"]
+__all__ = ["discover_sources", "enrich_changed_meta", "parse_source"]
+
+_ANTIGRAVITY_HARNESSES = frozenset({"antigravity", "agy", "antigravity-ide"})
+
+
+def enrich_changed_meta(
+    changed: list[tuple[str, Path, dict[str, Any], tuple[int, int]]],
+) -> None:
+    """Attach conversation-summary metadata only for changed Antigravity sources."""
+    by_root: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for harness, _, meta, _ in changed:
+        if harness not in _ANTIGRAVITY_HARNESSES:
+            continue
+        root_str, conv_id = str(meta.get("root") or ""), str(meta.get("conv_id") or "")
+        if root_str and conv_id:
+            by_root.setdefault(root_str, []).append((conv_id, meta))
+    for root_str, entries in by_root.items():
+        summaries = load_summaries_for_ids(Path(root_str), [cid for cid, _ in entries])
+        for cid, meta in entries:
+            if cid in summaries:
+                meta.update(summaries[cid])
 
 
 def _estimate_step_duration(

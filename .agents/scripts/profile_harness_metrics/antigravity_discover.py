@@ -9,7 +9,7 @@ import os
 import sqlite3
 import stat
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from urllib.parse import unquote, urlparse
 
 from profile_harness_metrics.common import (
@@ -46,18 +46,16 @@ def _harness_for_root(root: Path) -> str:
     lower = root.name.lower()
     if "cli" in lower:
         return "agy"
-    if "ide" in lower:
-        return "antigravity-ide"
-    return "antigravity"
+    return "antigravity-ide" if "ide" in lower else "antigravity"
 
 
 def _explicit_roots(raw_value: str) -> list[tuple[str, Path]]:
-    found: list[tuple[str, Path]] = []
+    roots: list[tuple[str, Path]] = []
     for raw in raw_value.split(":"):
         cand = Path(raw.strip()).expanduser() if raw.strip() else None
         if cand is not None and is_safe_dir(cand):
-            found.append((_harness_for_root(cand), cand))
-    return found
+            roots.append((_harness_for_root(cand), cand))
+    return roots
 
 
 def _dedupe_roots(candidates: list[tuple[str, Path]]) -> list[tuple[str, Path]]:
@@ -110,38 +108,18 @@ def _summary_entry(row: sqlite3.Row, cols: set[str]) -> tuple[str, dict[str, Any
     }
 
 
-def _summary_select_columns(conn: sqlite3.Connection) -> tuple[str, set[str]]:
-    available = {row[0] for row in conn.execute("SELECT name FROM pragma_table_info('conversation_summaries')")}
-    if "conversation_id" not in available:
-        return "", set()
-    selected = [col for col in _SUMMARY_COLUMNS if col in available]
-    return ", ".join(selected), set(selected)
-
-
-def _load_summaries(root: Path) -> dict[str, dict[str, Any]]:
-    return load_summaries_for_ids(root, None)
-
-
-def _fetch_summary_rows(
-    conn: sqlite3.Connection, col_sql: str, cols: set[str], conv_ids: list[str] | None,
-) -> dict[str, dict[str, Any]]:
-    summaries: dict[str, dict[str, Any]] = {}
+def _iter_summary_rows(
+    conn: sqlite3.Connection, col_sql: str, conv_ids: list[str] | None,
+) -> Iterator[sqlite3.Row]:
     if conv_ids is None:
-        for row in conn.execute(f"SELECT {col_sql} FROM conversation_summaries"):  # nosec B608
-            entry = _summary_entry(row, cols)
-            if entry is not None:
-                summaries[entry[0]] = entry[1]
-        return summaries
+        yield from conn.execute(f"SELECT {col_sql} FROM conversation_summaries")  # nosec B608
+        return
     unique_ids = sorted(set(conv_ids))
     for start in range(0, len(unique_ids), _SUMMARY_QUERY_CHUNK):
         chunk = unique_ids[start : start + _SUMMARY_QUERY_CHUNK]
         placeholders = ",".join("?" for _ in chunk)
         query = f"SELECT {col_sql} FROM conversation_summaries WHERE conversation_id IN ({placeholders})"  # nosec B608
-        for row in conn.execute(query, chunk):
-            entry = _summary_entry(row, cols)
-            if entry is not None:
-                summaries[entry[0]] = entry[1]
-    return summaries
+        yield from conn.execute(query, chunk)
 
 
 def load_summaries_for_ids(root: Path, conv_ids: list[str] | None) -> dict[str, dict[str, Any]]:
@@ -153,12 +131,39 @@ def load_summaries_for_ids(root: Path, conv_ids: list[str] | None) -> dict[str, 
         return {}
     conn.row_factory = sqlite3.Row
     try:
-        col_sql, cols = _summary_select_columns(conn)
-        return _fetch_summary_rows(conn, col_sql, cols, conv_ids) if col_sql else {}
+        available = {row[0] for row in conn.execute("SELECT name FROM pragma_table_info('conversation_summaries')")}
+        if "conversation_id" not in available:
+            return {}
+        selected = [col for col in _SUMMARY_COLUMNS if col in available]
+        cols = set(selected)
+        return {
+            entry[0]: entry[1]
+            for row in _iter_summary_rows(conn, ", ".join(selected), conv_ids)
+            if (entry := _summary_entry(row, cols)) is not None
+        }
     except sqlite3.Error:
         return {}
     finally:
         conn.close()
+
+
+def _load_summaries(root: Path) -> dict[str, dict[str, Any]]:
+    return load_summaries_for_ids(root, None)
+
+
+def _transcript_entry(
+    harness: str, entry: os.DirEntry[str], root_str: str,
+) -> tuple[str, Path, dict[str, Any]] | None:
+    try:
+        if not entry.is_dir(follow_symlinks=False):
+            return None
+        tr = Path(entry.path) / ".system_generated" / "logs" / "transcript.jsonl"
+        st = os.lstat(tr)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return harness, tr, {"conv_id": entry.name, "root": root_str, "_sig": (st.st_size, st.st_mtime_ns)}
 
 
 def _discover_root_transcripts(harness: str, root: Path) -> list[tuple[str, Path, dict[str, Any]]]:
@@ -171,27 +176,11 @@ def _discover_root_transcripts(harness: str, root: Path) -> list[tuple[str, Path
     except OSError:
         return []
     root_str = str(root)
-    found: list[tuple[str, Path, dict[str, Any]]] = []
-    for entry in entries:
-        try:
-            if not entry.is_dir(follow_symlinks=False):
-                continue
-        except OSError:
-            continue
-        tr = Path(entry.path) / ".system_generated" / "logs" / "transcript.jsonl"
-        try:
-            st = os.lstat(tr)
-        except OSError:
-            continue
-        if not stat.S_ISREG(st.st_mode):
-            continue
-        meta: dict[str, Any] = {
-            "conv_id": entry.name,
-            "root": root_str,
-            "_sig": (st.st_size, st.st_mtime_ns),
-        }
-        found.append((harness, tr, meta))
-    return found
+    return [
+        item
+        for entry in entries
+        if (item := _transcript_entry(harness, entry, root_str)) is not None
+    ]
 
 
 def discover_sources(home: Path) -> list[tuple[str, Path, dict[str, Any]]]:

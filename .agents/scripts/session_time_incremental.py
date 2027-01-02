@@ -272,9 +272,8 @@ def collect_incremental(home, db_path, state_file, since, now):
     rows, session_ok, sessions_done, skipped = collect_sessions_incremental(home, db_path, state, scan)
     obs_rows, obs_ok, obs_done, obs_skipped = collect_observability_incremental(home, state, scan)
     save_now()
-    ext_budget = max(30.0, scan.deadline - time.monotonic())
     ext_ok = (
-        _merge_external_incremental(home, db_path, state_file, rows, since, budget_s=ext_budget)
+        _merge_external_incremental(home, db_path, state_file, rows, since)
         if _merge_external_incremental is not None
         else False
     )

@@ -796,10 +796,13 @@ class TestAllHarnessCollectors(unittest.TestCase):
             conn.close()
 
         # Unbootstrapped cache hitting immediate budget expiry reports incomplete.
+        from profile_harness_metrics import UsageQueryOptions, collect_combined_usage_with_options
+
         fresh_cache = self.home / "budget-fresh.db"
         with mock.patch("profile_harness_metrics.cache.time.monotonic", side_effect=[100.0, 200.0, 200.0, 200.0]):
-            incomplete_payload = collect_combined_usage(
-                self.home, obs_rollup_db=None, cache_db=fresh_cache, now_utc=self.now, budget_s=1.0,
+            incomplete_payload = collect_combined_usage_with_options(
+                self.home,
+                UsageQueryOptions(obs_rollup_db=None, cache_db=fresh_cache, now_utc=self.now, budget_s=1.0),
             )
         self.assertEqual(incomplete_payload["status"], "incomplete")
         self.assertEqual(incomplete_payload["cache_status"], "incomplete")
@@ -812,8 +815,9 @@ class TestAllHarnessCollectors(unittest.TestCase):
         with agy_file.open("a", encoding="utf-8") as handle:
             handle.write('{"type":"PLANNER_RESPONSE","created_at":"2026-12-09T11:02:00Z","model":"gemini-4-neon-xhigh","input_tokens":50,"output_tokens":10}\n')
         with mock.patch("profile_harness_metrics.cache.time.monotonic", side_effect=[100.0, 200.0, 200.0, 200.0]):
-            lagging_payload = collect_combined_usage(
-                self.home, obs_rollup_db=None, cache_db=fresh_cache, now_utc=self.now, budget_s=1.0,
+            lagging_payload = collect_combined_usage_with_options(
+                self.home,
+                UsageQueryOptions(obs_rollup_db=None, cache_db=fresh_cache, now_utc=self.now, budget_s=1.0),
             )
         self.assertEqual(lagging_payload["status"], "ok")
         self.assertEqual(lagging_payload["cache_status"], "lagging")
