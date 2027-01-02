@@ -134,6 +134,7 @@ except Exception:
     sys.exit(0)
 
 texts = []
+result_texts = []
 saw_json = False
 
 for line in raw.splitlines():
@@ -164,10 +165,11 @@ for line in raw.splitlines():
                 if isinstance(sub, dict) and sub.get("type") == "text" and isinstance(sub.get("text"), str):
                     texts.append(sub["text"])
         continue
-    # Claude CLI top-level final-result event uses one key for type and payload.
+    # Claude CLI top-level final-result event repeats the assistant text when
+    # assistant events were already emitted; keep it as a fallback only.
     result_key = "result"
     if obj.get("type") == result_key and isinstance(obj.get(result_key), str):
-        texts.append(obj[result_key])
+        result_texts.append(obj[result_key])
         continue
 
 if not saw_json:
@@ -176,7 +178,7 @@ if not saw_json:
     sys.stdout.write(raw)
     sys.exit(0)
 
-sys.stdout.write("\n".join(texts))
+sys.stdout.write("\n".join(texts if texts else result_texts))
 PY
 	return 0
 }
@@ -346,7 +348,7 @@ _finalize_triage_state() {
 		_triage_infra_backoff_clear "$issue_num" "$repo_slug"
 		_triage_update_cache "$issue_num" "$repo_slug" "$content_hash"
 	elif _triage_failure_is_infrastructure "$failure_reason"; then
-		if [[ "$failure_reason" == "triage-runtime-failed" ]]; then
+		if [[ "$failure_reason" == "triage-runtime-failed" || "$failure_reason" == "github-comment-write-failed" ]]; then
 			_triage_infra_backoff_record "$issue_num" "$repo_slug" "$failure_reason" "$content_hash"
 		fi
 		echo "[pulse-wrapper] Triage skipped for #${issue_num} — ${failure_reason}, will retry next cycle without consuming retry budget (GH#23854)" >>"$LOGFILE"

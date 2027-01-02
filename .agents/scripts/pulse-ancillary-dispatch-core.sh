@@ -593,15 +593,18 @@ _triage_infra_backoff_active() {
 	return 0
 }
 
-# Return 1 (skip, logged) when the triage-runtime-failed cooldown is active.
+# Return 1 (skip, logged) when a repeated triage infrastructure cooldown is active.
 _triage_infra_backoff_skip() {
 	local issue_num="$1"
 	local repo_slug="$2"
 	local content_hash="$3"
-	if _triage_infra_backoff_active "$issue_num" "$repo_slug" "triage-runtime-failed" "$content_hash"; then
-		echo "[pulse-wrapper] triage cooldown: skipping #${issue_num} in ${repo_slug} — repeated triage-runtime-failed, backoff active" >>"$LOGFILE"
-		return 1
-	fi
+	local reason=""
+	for reason in "triage-runtime-failed" "github-comment-write-failed"; do
+		if _triage_infra_backoff_active "$issue_num" "$repo_slug" "$reason" "$content_hash"; then
+			echo "[pulse-wrapper] triage cooldown: skipping #${issue_num} in ${repo_slug} — repeated ${reason}, backoff active" >>"$LOGFILE"
+			return 1
+		fi
+	done
 	return 0
 }
 

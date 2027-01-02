@@ -45,7 +45,7 @@ body:
       label: Third-party Tool Integration
       description: |
         Does this involve adding support for, bundling, or testing against an external tool or service?
-        Architectural decisions are made by maintainers. We welcome the suggestion but can't guarantee adoption.
+        Architectural decisions are made by maintainers. Unsolicited vendor-authored integrations are declined without demonstrated community user demand (personal integrations belong in `~/.aidevops/agents/custom/`).
         See [CONTRIBUTING.md](../../CONTRIBUTING.md#scope-of-contributions).
     validations:
       required: false

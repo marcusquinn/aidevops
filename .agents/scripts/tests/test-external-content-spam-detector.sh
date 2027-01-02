@@ -300,6 +300,130 @@ test_N_check_without_args_returns_error() {
 	return 0
 }
 
+test_O_vendor_promo_signal_matches_vendor_pitches() {
+	EXCLUDE_HOSTS_RAW="github.com,githubusercontent.com"
+	local beatapi_body="### Problem
+A user working with [BeatAPI models](https://beatapi.io/model) needs one helper.
+### Third-party Tool Integration
+I work on BeatAPI. Would you approve an opt-in helper?"
+	local netapi_body="Would you be open to an opt-in provider calling https://netapi.com/api?
+I run NetAPI, and I'm happy to send the PR."
+	local s1 s2
+	s1=$(_priv_vendor_promo_signal "$beatapi_body")
+	s2=$(_priv_vendor_promo_signal "$netapi_body")
+	if [[ "$s1" -eq 1 && "$s2" -eq 1 ]]; then
+		print_result "O: vendor_promo_signal matches vendor-affiliated integration pitches" 0
+	else
+		print_result "O: vendor_promo_signal matches vendor-affiliated integration pitches" 1 \
+			"beatapi=${s1} netapi=${s2} (wanted 1/1)"
+	fi
+	return 0
+}
+
+test_P_vendor_promo_signal_ignores_legitimate_reports_and_code_blocks() {
+	EXCLUDE_HOSTS_RAW="github.com,githubusercontent.com"
+	local normal_bug="I run aidevops on macOS and hit a helper error when reading https://docs.example.com/guide."
+	local quoted_pitch=$'Regression notes:\n```\nI work on BeatAPI and want a helper for https://beatapi.io/model\n```\n'
+	local no_url="I work on an internal helper script and found a shellcheck issue."
+	local s1 s2 s3
+	s1=$(_priv_vendor_promo_signal "$normal_bug")
+	s2=$(_priv_vendor_promo_signal "$quoted_pitch")
+	s3=$(_priv_vendor_promo_signal "$no_url")
+	if [[ "$s1" -eq 0 && "$s2" -eq 0 && "$s3" -eq 0 ]]; then
+		print_result "P: vendor_promo_signal ignores normal bug reports, no-URL prose, and fenced code blocks" 0
+	else
+		print_result "P: vendor_promo_signal ignores normal bug reports, no-URL prose, and fenced code blocks" 1 \
+			"normal=${s1} quoted=${s2} no_url=${s3} (wanted 0/0/0)"
+	fi
+	return 0
+}
+
+test_Q_extract_brand_token_handles_subdomains_and_skips_generic_hosts() {
+	local b1 b2 b3
+	b1=$(_priv_extract_brand_token "api.vpndetection.io")
+	b2=$(_priv_extract_brand_token "beatapi.io")
+	b3=$(_priv_extract_brand_token "vercel.com")
+	if [[ "$b1" == "vpndetection" && "$b2" == "beatapi" && -z "$b3" ]]; then
+		print_result "Q: extract_brand_token extracts vendor brands and skips generic platforms" 0
+	else
+		print_result "Q: extract_brand_token extracts vendor brands and skips generic platforms" 1 \
+			"b1='${b1}' b2='${b2}' b3='${b3}'"
+	fi
+	return 0
+}
+
+test_R_compute_score_flags_vendor_pitch_and_cross_repo_campaign() {
+	EXCLUDE_HOSTS_RAW="github.com,githubusercontent.com"
+	TRUSTED_ASSOCIATIONS=("OWNER" "MEMBER" "COLLABORATOR")
+	SPAM_THRESHOLD=5
+	AMBIGUOUS_THRESHOLD=3
+	DOMAIN_REPEAT_MIN=3
+	FILELINE_MIN=3
+	CAMPAIGN_MIN=5
+	WEIGHT_NON_COLLAB=2
+	WEIGHT_DOMAIN_REPEAT=2
+	WEIGHT_PATTERN_MATCH=1
+	WEIGHT_FILELINE_REFS=1
+	WEIGHT_REDIRECT_LINK=3
+	WEIGHT_VENDOR_PROMO=2
+	WEIGHT_PROMO_CAMPAIGN=2
+	_priv_count_pattern_matches() { echo 0; }
+	_priv_redirect_link_signal() { echo 0; }
+
+	local pitch_body="A user working with [BeatAPI](https://beatapi.io/model) wants an opt-in helper. I work on BeatAPI."
+	gh() {
+		printf '%s\n' "${MOCK_CAMPAIGN_META:-0|0}"
+		return 0
+	}
+	local single_res same_repo_res campaign_res
+	MOCK_CAMPAIGN_META="1|1" single_res=$(_priv_compute_score "$pitch_body" "issue" 43970 "marcusquinn/aidevops" "NONE" "vendoruser")
+	MOCK_CAMPAIGN_META="12|1" same_repo_res=$(_priv_compute_score "$pitch_body" "issue" 43970 "marcusquinn/aidevops" "NONE" "vendoruser")
+	MOCK_CAMPAIGN_META="168|10" campaign_res=$(_priv_compute_score "$pitch_body" "issue" 43970 "marcusquinn/aidevops" "NONE" "vendoruser")
+	unset -f gh
+	if [[ "$single_res" == "4|ambiguous|"* && "$same_repo_res" == "4|ambiguous|"* && "$campaign_res" == "6|spam-likely|"* ]]; then
+		print_result "R: compute_score scores single/single-repo pitch ambiguous (4) and cross-repo campaign spam-likely (6)" 0
+	else
+		print_result "R: compute_score scores single/single-repo pitch ambiguous (4) and cross-repo campaign spam-likely (6)" 1 \
+			"single='${single_res}' same_repo='${same_repo_res}' campaign='${campaign_res}'"
+	fi
+	return 0
+}
+
+test_S_signed_contributor_issue_ignores_signature_footer() {
+	EXCLUDE_HOSTS_RAW="github.com,githubusercontent.com"
+	TRUSTED_ASSOCIATIONS=("OWNER" "MEMBER" "COLLABORATOR")
+	SPAM_THRESHOLD=5
+	AMBIGUOUS_THRESHOLD=3
+	DOMAIN_REPEAT_MIN=3
+	FILELINE_MIN=3
+	CAMPAIGN_MIN=5
+	WEIGHT_NON_COLLAB=2
+	WEIGHT_DOMAIN_REPEAT=2
+	WEIGHT_PATTERN_MATCH=1
+	WEIGHT_FILELINE_REFS=1
+	WEIGHT_REDIRECT_LINK=3
+	WEIGHT_VENDOR_PROMO=2
+	WEIGHT_PROMO_CAMPAIGN=2
+	_priv_count_pattern_matches() { echo 0; }
+	_priv_redirect_link_signal() { echo 0; }
+
+	local signed_body
+	signed_body=$(printf 'Bug report in setup script.\n\n<!-- aidevops:sig -->\n<sub>Posted with [aidevops.sh](https://aidevops.sh)</sub>\n')
+	gh() {
+		printf '25|5\n'
+		return 0
+	}
+	local res
+	res=$(_priv_compute_score "$signed_body" "issue" 43965 "marcusquinn/aidevops" "CONTRIBUTOR" "superdav42")
+	unset -f gh
+	if [[ "$res" == "2|clean|assoc=CONTRIBUTOR|domain_max=0|"* && "$res" == *"|vendor_promo=0|campaign=0" ]]; then
+		print_result "S: signed contributor issue ignores aidevops signature footer link" 0
+	else
+		print_result "S: signed contributor issue ignores aidevops signature footer link" 1 "res='${res}'"
+	fi
+	return 0
+}
+
 # ============================================================
 # Main
 # ============================================================
@@ -316,6 +440,13 @@ main() {
 	define_helper_under_test "_priv_max_host_repetition" || exit 1
 	define_helper_under_test "_priv_count_fileline_refs" || exit 1
 	define_helper_under_test "_priv_is_non_collaborator" || exit 1
+	define_helper_under_test "_priv_strip_signature_footer" || exit 1
+	define_helper_under_test "_priv_strip_fenced_code_blocks" || exit 1
+	define_helper_under_test "_priv_top_external_host" || exit 1
+	define_helper_under_test "_priv_extract_brand_token" || exit 1
+	define_helper_under_test "_priv_vendor_promo_signal" || exit 1
+	define_helper_under_test "_priv_author_promo_campaign_signal" || exit 1
+	define_helper_under_test "_priv_compute_score" || exit 1
 
 	test_A_extract_external_hosts_strips_github
 	test_B_max_host_repetition_finds_top_host
@@ -331,6 +462,11 @@ main() {
 	test_L_help_lists_non_collaborator_weight_two
 	test_M_unknown_command_returns_error
 	test_N_check_without_args_returns_error
+	test_O_vendor_promo_signal_matches_vendor_pitches
+	test_P_vendor_promo_signal_ignores_legitimate_reports_and_code_blocks
+	test_Q_extract_brand_token_handles_subdomains_and_skips_generic_hosts
+	test_R_compute_score_flags_vendor_pitch_and_cross_repo_campaign
+	test_S_signed_contributor_issue_ignores_signature_footer
 
 	printf '\n=== %d test(s), %d failure(s) ===\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then

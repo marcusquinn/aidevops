@@ -91,7 +91,7 @@ _triage_review_result_fields() {
 		printf 'true|||%s\n' "$_PAD_TRIAGE_OUTCOME_POSTED"
 		return 0
 	fi
-	if [[ -n "$infrastructure_failure_reason" ]]; then
+	if [[ -n "$infrastructure_failure_reason" ]] || _triage_failure_is_infrastructure "$failure_reason"; then
 		outcome="$_PAD_TRIAGE_OUTCOME_INFRASTRUCTURE_FAILED"
 	fi
 	printf 'false|%s|%s|%s\n' "$failure_reason" "$failure_detail" "$outcome"
@@ -627,6 +627,10 @@ root_cause_re = re.compile(r"^\*\*Root Cause(?::\*\*|\*\*:)\s+(.+)$")
 scope_field_re = re.compile(
     r"^[-*]\s+\*\*(Scope creep|Complexity tier|Recommendation|PR disposition|Recommended labels|Implementation guidance)(?::\*\*|\*\*:)\s+(.+)$"
 )
+scope_creep_re = re.compile(
+    r"^- \*\*Scope creep:\*\* (?:\*\*|`)?(Low|Medium|High|None)(?:\*\*|`)?(?:\s*(?:[\u2013\u2014(:]|--|-)\s*.*)?$",
+    re.IGNORECASE,
+)
 tier_re = re.compile(r"^- \*\*Complexity tier:\*\* (?:\*\*)?`?(tier:(?:simple|standard|thinking))`?(?:\*\*)?$")
 disposition_re = re.compile(
     r"^- \*\*PR disposition:\*\* (MERGE|REPAIR|REPLACE|CLOSE|NOT APPLICABLE)\s*(?:--|[-\u2013\u2014])\s+(.+)$"
@@ -663,6 +667,13 @@ for line in lines:
     match = scope_field_re.fullmatch(line)
     if match:
         line = f"- **{match.group(1)}:** {match.group(2)}"
+    match = scope_creep_re.fullmatch(line)
+    if match:
+        level = match.group(1).capitalize()
+        if level == "None":
+            level = "Low"
+        normalized.append(f"- **Scope creep:** {level}")
+        continue
     match = tier_re.fullmatch(line)
     if match:
         normalized.append(f"- **Complexity tier:** `{match.group(1)}`")
@@ -855,6 +866,7 @@ _triage_comment_write_failure_detail() {
 		response_status="${BASH_REMATCH[2]}"
 	fi
 	case "$stderr_text" in
+	*"[BLOCK]"*) category="policy-blocked" ;;
 	*"rate limit"* | *"Rate limit"* | *"rate-limit"*) category="api-rate-limited" ;;
 	*"authentication"* | *"Authentication"* | *"Bad credentials"*) category="authentication-failed" ;;
 	*"validation failed"* | *"Validation Failed"*) category="body-validation-failed" ;;

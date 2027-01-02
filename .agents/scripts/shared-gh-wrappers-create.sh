@@ -1768,8 +1768,10 @@ gh_issue_comment() {
 		fi
 	fi
 	gh_record_call graphql gh_issue_comment 2>/dev/null || true
-	_gh_wrapper_auto_sig "$@"
-	set -- ${_GH_WRAPPER_SIG_MODIFIED_ARGS[@]+"${_GH_WRAPPER_SIG_MODIFIED_ARGS[@]}"}
+	if [[ -z "$ephemeral_body_file" ]]; then
+		_gh_wrapper_auto_sig "$@"
+		set -- ${_GH_WRAPPER_SIG_MODIFIED_ARGS[@]+"${_GH_WRAPPER_SIG_MODIFIED_ARGS[@]}"}
+	fi
 	if ! _gh_guard_public_write_args "$@"; then
 		return 1
 	fi

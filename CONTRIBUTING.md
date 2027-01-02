@@ -114,6 +114,8 @@ aidevops is an opinionated framework. Architectural decisions — what the proje
 
 **Third-party compatibility:** aidevops aims not to break other tools in your environment (we won't delete your files or overwrite your configs without opt-in). However, we don't guarantee compatibility with specific third-party tools and don't maintain test coverage for them. If you encounter a clash, report it — we'll fix destructive behaviour on our side, but we won't add integration code or test suites for external projects.
 
+**Unsolicited vendor integrations:** We decline vendor-authored requests or PRs to add third-party commercial services, model gateways, or API providers unless there is demonstrated demand from existing aidevops users. Users who want a personal integration can keep private helpers or guides under `~/.aidevops/agents/custom/`. Promotional or mass-submitted integration pitches across repositories are closed as spam without comment.
+
 If you're unsure whether your contribution is in scope, open an issue first to discuss before investing time in a PR.
 
 ## Link Policy
