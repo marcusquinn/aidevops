@@ -131,9 +131,37 @@ _canary_pass_cache_is_fresh() {
 	return 1
 }
 
+# Extract a bounded single-line, ANSI-stripped summary of the last non-empty
+# canary output line for negative-cache diagnostics (GH#43965).
+_canary_extract_failure_detail() {
+	local canary_output="$1"
+	local canary_model="${2:-}"
+	local esc=$'\033'
+	local line=""
+	if [[ -f "$canary_output" ]]; then
+		line=$(tr -d '\r' <"$canary_output" 2>/dev/null |
+			LC_ALL=C sed -E "s/${esc}\[[0-9;?]*[[:alpha:]]//g" |
+			tr '\t' ' ' |
+			awk 'NF { last = $0 } END { print last }' 2>/dev/null || true)
+	fi
+	line=$(printf '%s' "$line" | LC_ALL=C tr -cd '[:print:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+/ /g')
+	if [[ "${#line}" -gt 160 ]]; then
+		line="${line:0:157}..."
+	fi
+	if [[ -n "$canary_model" && -n "$line" ]]; then
+		printf 'model=%s, detail=%s' "$canary_model" "$line"
+	elif [[ -n "$canary_model" ]]; then
+		printf 'model=%s' "$canary_model"
+	elif [[ -n "$line" ]]; then
+		printf 'detail=%s' "$line"
+	fi
+	return 0
+}
+
 _canary_negative_cache_is_active() {
 	local fail_cache_file="$1"
 	local fail_reason_file="$2"
+	local fail_detail_file="${fail_cache_file}.detail"
 	if [[ "${AIDEVOPS_SKIP_CANARY_NEG_CACHE:-0}" == "1" ]] || [[ ! -f "$fail_cache_file" ]]; then
 		return 1
 	fi
@@ -142,10 +170,14 @@ _canary_negative_cache_is_active() {
 	local neg_age
 	local active_ttl
 	local fail_reason
+	local fail_detail=""
 	last_fail=$(cat "$fail_cache_file" 2>/dev/null || echo "0")
 	neg_now=$(date +%s)
 	neg_age=$((neg_now - last_fail))
 	fail_reason=$(cat "$fail_reason_file" 2>/dev/null || echo "transient")
+	if [[ -f "$fail_detail_file" ]]; then
+		fail_detail=$(head -n 1 "$fail_detail_file" 2>/dev/null || true)
+	fi
 	# GH#40765: model_unavailable is model-scoped and already backs off the
 	# rejected model (selection skips it). A shared fail-fast would also fail
 	# the canary of the same-tier fallback model that selection moved to.
@@ -159,7 +191,11 @@ _canary_negative_cache_is_active() {
 	*) active_ttl="$CANARY_NEGATIVE_TTL_SECONDS" ;;
 	esac
 	if [[ "$last_fail" =~ ^[0-9]+$ ]] && [[ "$neg_age" -ge 0 ]] && [[ "$neg_age" -lt "$active_ttl" ]]; then
-		print_warning "Canary negative cache active (age=${neg_age}s, ttl=${active_ttl}s, reason=${fail_reason}) — failing fast (t2814/t2887/t3210)"
+		if [[ -n "$fail_detail" ]]; then
+			print_warning "Canary negative cache active (age=${neg_age}s, ttl=${active_ttl}s, reason=${fail_reason}, ${fail_detail}) — failing fast (t2814/t2887/t3210)"
+		else
+			print_warning "Canary negative cache active (age=${neg_age}s, ttl=${active_ttl}s, reason=${fail_reason}) — failing fast (t2814/t2887/t3210)"
+		fi
 		return 0
 	fi
 	return 1
@@ -195,6 +231,7 @@ _resolve_canary_opencode_binary() {
 	mkdir -p "${STATE_DIR}" 2>/dev/null || true
 	date +%s >"$fail_cache_file" 2>/dev/null || true
 	printf 'config_error\n' >"$fail_reason_file" 2>/dev/null || true
+	printf 'detail=invalid opencode binary (%s, version=%s)\n' "$_CANARY_EFFECTIVE_OPENCODE_BIN" "$wrong_version" >"${fail_cache_file}.detail" 2>/dev/null || true
 	return 1
 }
 
@@ -537,6 +574,7 @@ _canary_output_is_success() {
 	date +%s >"$cache_file"
 	rm -f "$fail_cache_file" 2>/dev/null || true
 	rm -f "$fail_reason_file" 2>/dev/null || true
+	rm -f "${fail_cache_file}.detail" 2>/dev/null || true
 	rm -f "$canary_output"
 	return 0
 }
@@ -547,14 +585,22 @@ _record_canary_failure() {
 	local canary_model="$3"
 	local fail_cache_file="$4"
 	local fail_reason_file="$5"
+	local fail_detail_file="${fail_cache_file}.detail"
 	local oc_version="${_VALIDATE_OC_VERSION:-unknown}"
 	print_warning "Canary test FAILED (exit=$canary_exit, model=$canary_model, opencode=$oc_version, timeout=${CANARY_TIMEOUT_SECONDS}s)"
 	print_warning "Output (last 20 lines): $(tail -20 "$canary_output" 2>/dev/null || echo '<empty>')"
 	local canary_reason
 	canary_reason=$(_classify_canary_failure_reason "$canary_output" "$canary_exit")
+	local canary_detail=""
+	canary_detail=$(_canary_extract_failure_detail "$canary_output" "$canary_model")
 	mkdir -p "${STATE_DIR}" 2>/dev/null || true
 	date +%s >"$fail_cache_file" 2>/dev/null || true
 	printf '%s\n' "$canary_reason" >"$fail_reason_file" 2>/dev/null || true
+	if [[ -n "$canary_detail" ]]; then
+		printf '%s\n' "$canary_detail" >"$fail_detail_file" 2>/dev/null || true
+	else
+		rm -f "$fail_detail_file" 2>/dev/null || true
+	fi
 	_record_canary_provider_backoff "$canary_model" "$canary_reason" "$canary_output"
 	rm -f "$canary_output"
 	return 0

@@ -502,7 +502,17 @@ _choose_model_explicit() {
 		return 75
 	fi
 	if [[ "$role" != "${HEADLESS_ROLE_MODEL_REPLAY:-model-replay}" ]] && model_backoff_active "$explicit_model" "$role"; then
-		print_warning "$explicit_model is currently backed off"
+		local backoff_detail=""
+		if [[ -n "${_HRP_LAST_BACKOFF_REASON:-}" && -n "${_HRP_LAST_BACKOFF_RETRY_AFTER:-}" ]]; then
+			backoff_detail=" (reason=${_HRP_LAST_BACKOFF_REASON}, until=${_HRP_LAST_BACKOFF_RETRY_AFTER})"
+		elif [[ -n "${_HRP_LAST_BACKOFF_REASON:-}" ]]; then
+			backoff_detail=" (reason=${_HRP_LAST_BACKOFF_REASON})"
+		fi
+		if [[ "${_HRP_LAST_BACKOFF_REASON:-}" == "${_HRP_REASON_MODEL_UNAVAILABLE:-model_unavailable}" ]]; then
+			print_warning "$explicit_model is currently backed off${backoff_detail} — verify model catalogue/entitlement or choose another model"
+		else
+			print_warning "$explicit_model is currently backed off${backoff_detail}"
+		fi
 		return 75
 	fi
 	# GH#39936: a pin cannot run when every pool account for its provider is

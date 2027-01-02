@@ -242,6 +242,7 @@ rm -f "$HOME/.aidevops/.opencode-bin-resolved" "$HOME/.local/bin/opencode"
 mkdir -p "$HOME/.aidevops/.agent-workspace/headless-runtime"
 printf '0\n' >"$HOME/.aidevops/.agent-workspace/headless-runtime/canary-last-fail"
 printf 'config_error\n' >"$HOME/.aidevops/.agent-workspace/headless-runtime/canary-last-fail.reason"
+printf 'detail=invalid opencode binary\n' >"$HOME/.aidevops/.agent-workspace/headless-runtime/canary-last-fail.detail"
 (
 	source_lib
 	_setup_opencode_binary_is_ephemeral() {
@@ -257,7 +258,8 @@ printf 'config_error\n' >"$HOME/.aidevops/.agent-workspace/headless-runtime/cana
 rc5b=$(grep '^rc=' "$SANDBOX/out5b" | tail -1)
 assert_eq "cache-clear setup rc" "rc=0" "$rc5b"
 if [[ ! -f "$HOME/.aidevops/.agent-workspace/headless-runtime/canary-last-fail" ]] && \
-	[[ ! -f "$HOME/.aidevops/.agent-workspace/headless-runtime/canary-last-fail.reason" ]]; then
+	[[ ! -f "$HOME/.aidevops/.agent-workspace/headless-runtime/canary-last-fail.reason" ]] && \
+	[[ ! -f "$HOME/.aidevops/.agent-workspace/headless-runtime/canary-last-fail.detail" ]]; then
 	assert_eq "stale canary negative cache cleared" "cleared" "cleared"
 else
 	assert_eq "stale canary negative cache cleared" "cleared" "present"

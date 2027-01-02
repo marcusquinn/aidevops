@@ -414,6 +414,45 @@ check_classification \
 	'Public triage provider authentication unavailable: Anthropic OAuth requires the plugin disabled by OPENCODE_PURE (Model not found)' \
 	"local_error" "" "" "" "default_local"
 
+# GH#43965: OpenCode V2 CLI emits ANSI-colored 'Error: Model unavailable:
+# <provider>/<model>' (and bare 'Model unavailable' on missing custom models).
+# Classify those line-anchored stderr lines as model_unavailable (404) while
+# keeping tool-quoted strings and unanchored prose as default_local.
+check_classification \
+	"opencode_v2_cli_ansi_model_unavailable" \
+	$'\033[91m\033[1mError: \033[0mModel unavailable: openai/gpt-6.3-astra' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"opencode_v2_cli_plain_error_model_unavailable" \
+	'Error: Model unavailable: openai/gpt-6.3-astra' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"opencode_v2_cli_bare_model_unavailable_with_id" \
+	'Model unavailable: openai/gpt-6.3-astra' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"opencode_v2_cli_bare_model_unavailable" \
+	'Model unavailable' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"opencode_v2_model_unavailable_in_tool_output_ignored" \
+	'{"type":"tool_use","part":{"state":{"output":"Error: Model unavailable: openai/gpt-6.3-astra"}}}' \
+	"local_error" "" "" "" "default_local"
+
+check_classification \
+	"untrusted_prose_v2_model_unavailable_ignored" \
+	'Docs example: Error: Model unavailable: openai/gpt-6.3-astra' \
+	"local_error" "" "" "" "default_local"
+
+check_classification \
+	"ansi_prefixed_json_tool_output_ignored" \
+	$'\033[0m{"type":"tool_use","part":{"state":{"output":"token refresh failed"}}}' \
+	"local_error" "" "" "" "default_local"
+
 # GH#42875: Codex / ChatGPT usage_limit_reached, provider.quota, usage_not_included,
 # and AI.Error.QuotaExceeded classify as quota_exceeded (429), while untrusted
 # tool output carrying the same strings stays local_error.

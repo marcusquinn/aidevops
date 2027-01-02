@@ -933,7 +933,7 @@ _setup_opencode_binary_is_ephemeral() {
 
 _setup_clear_canary_negative_cache() {
 	local state_dir="${AIDEVOPS_HEADLESS_RUNTIME_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}"
-	rm -f "${state_dir}/canary-last-fail" "${state_dir}/canary-last-fail.reason" 2>/dev/null || true
+	rm -f "${state_dir}/canary-last-fail" "${state_dir}/canary-last-fail.reason" "${state_dir}/canary-last-fail.detail" 2>/dev/null || true
 	return 0
 }
 

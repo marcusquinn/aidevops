@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
 
+import { execFileSync } from "node:child_process";
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -262,4 +263,97 @@ test("same-model specialist advisor keeps configured max effort while ordinary c
     ordinaryParams,
   );
   assert.equal(ordinaryParams.options.reasoningEffort, "medium");
+});
+
+test("missing specialist model reports catalogue gap with available names and override guidance (GH#43965)", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "advisor-catalogue-"));
+  const previous = process.env.XDG_DATA_HOME;
+  process.env.XDG_DATA_HOME = root;
+  t.after(() => {
+    if (previous === undefined) delete process.env.XDG_DATA_HOME;
+    else process.env.XDG_DATA_HOME = previous;
+    rmSync(root, { recursive: true, force: true });
+  });
+  mkdirSync(join(root, "opencode"));
+  const authPath = join(root, "opencode", "auth.json");
+  const providers = {
+    connected: ["openai"],
+    all: [{
+      id: "openai",
+      models: {
+        "gpt-6.1-sol": { id: "gpt-6.1-sol" },
+        "gpt-6-astra": { id: "gpt-6-astra" },
+        "gpt-6-luna": { id: "gpt-6-luna" },
+      },
+    }],
+  };
+  const state = { tiers: new Map(), pinned: new Set() };
+  registerAgents({ agent: {} }, agentsDir, routing, state);
+  const hooksFor = (providerState) => createSubagentEffortHooks(
+    { provider: { list: async () => ({ data: providerState }) } },
+    { modelRouting: routing, agentRoutingState: state },
+  );
+  const output = {
+    message: {
+      sessionID: "child-missing",
+      agent: "specialist-advisor",
+      model: { providerID: "openai", modelID: "gpt-6.3-astra" },
+    },
+    parts: [{ type: "text", text: envelope }],
+  };
+
+  writeFileSync(authPath, JSON.stringify({ openai: { type: "api", key: "test-only" } }));
+  await assert.rejects(
+    hooksFor(providers).chatMessage({}, output),
+    /Specialist advisory route unavailable: openai\/gpt-6\.3-astra is not in the 'openai' provider catalogue \(available: gpt-6-astra, gpt-6-luna, gpt-6\.1-sol\)\. No automatic substitute is authorized; upgrade OpenCode or choose a model under specialist_advisor in ~\/\.aidevops\/agents\/custom\/configs\/model-routing-table\.json\./,
+  );
+
+  // ChatGPT OAuth excludes OAuth-denylisted models from the suggested catalogue names.
+  writeFileSync(authPath, JSON.stringify({ openai: { type: "oauth", access: "test-only" } }));
+  await assert.rejects(
+    hooksFor(providers).chatMessage({}, output),
+    /Specialist advisory route unavailable: openai\/gpt-6\.3-astra is not in the 'openai' provider catalogue \(available: gpt-6-luna\)\. No automatic substitute is authorized/,
+  );
+
+  // Truncates long catalogues to 12 names with an overflow count, and handles empty catalogues.
+  writeFileSync(authPath, JSON.stringify({ openai: { type: "api", key: "test-only" } }));
+  const manyModels = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`m-${String(i).padStart(2, "0")}`, { id: `m-${String(i).padStart(2, "0")}` }]));
+  await assert.rejects(
+    hooksFor({ connected: ["openai"], all: [{ id: "openai", models: manyModels }] }).chatMessage({}, output),
+    /available: m-00, m-01, m-02, m-03, m-04, m-05, m-06, m-07, m-08, m-09, m-10, m-11, \+2 more\)/,
+  );
+  await assert.rejects(
+    hooksFor({ connected: ["openai"], all: [{ id: "openai", models: {} }] }).chatMessage({}, output),
+    /not in the 'openai' provider catalogue \(no routable models listed\)/,
+  );
+
+  // Disconnected or credential-less config providers must keep generic unavailability (no unroutable suggestions).
+  const singleModel = [{ id: "openai", models: { "gpt-6-luna": { id: "gpt-6-luna" } } }];
+  await assert.rejects(
+    hooksFor({ connected: ["anthropic"], all: singleModel }).chatMessage({}, output),
+    /not available for the connected account or locality policy/,
+  );
+  await assert.rejects(
+    hooksFor({ connected: ["openai"], all: [{ id: "openai", source: "config", models: { "gpt-6-luna": { id: "gpt-6-luna" } } }] }).chatMessage({}, output),
+    /not available for the connected account or locality policy/,
+  );
+
+  // Local-only bound sessions must never recommend remote models in a catalogue-gap error.
+  // initLocalOnlyPolicy is write-once per process, so verify in a fresh subprocess.
+  const localOnlyProbe = [
+    `import assert from "node:assert/strict";`,
+    `import { loadModelRouting } from ${JSON.stringify(new URL("../model-routing.mjs", import.meta.url).href)};`,
+    `import { registerAgents } from ${JSON.stringify(new URL("../config-agent-profiles.mjs", import.meta.url).href)};`,
+    `import { createSubagentEffortHooks } from ${JSON.stringify(new URL("../subagent-effort.mjs", import.meta.url).href)};`,
+    `const routing = loadModelRouting([${JSON.stringify(table)}]);`,
+    `const state = { tiers: new Map(), pinned: new Set() };`,
+    `registerAgents({ agent: {} }, ${JSON.stringify(agentsDir)}, routing, state);`,
+    `const hooks = createSubagentEffortHooks({ provider: { list: async () => ({ data: { connected: ["openai"], all: [{ id: "openai", models: { "gpt-6-luna": { id: "gpt-6-luna" } } }] } }) } }, { modelRouting: routing, agentRoutingState: state });`,
+    `await assert.rejects(hooks.chatMessage({}, { message: { sessionID: "child-local", agent: "specialist-advisor", model: { providerID: "openai", modelID: "gpt-6.3-astra" } }, parts: [{ type: "text", text: ${JSON.stringify(envelope)} }] }), /not available for the connected account or locality policy/);`,
+  ].join("\n");
+  execFileSync(process.execPath, ["--input-type=module", "-e", localOnlyProbe], {
+    env: { ...process.env, AIDEVOPS_RUNTIME_POLICY: "local-only", XDG_DATA_HOME: root },
+    stdio: "pipe",
+  });
+  assert.equal(output.message.model.modelID, "gpt-6.3-astra");
 });
