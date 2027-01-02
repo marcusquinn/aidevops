@@ -57,6 +57,8 @@ _validator_run() (
 		trap 'rm -rf -- "${home:?}"' EXIT
 	else
 		home=$(mktemp -d "${log}.home.XXXXXX") || return 125
+		# Resolve symlinked ancestors (macOS /var -> /private/var).
+		home=$(cd "$home" && pwd -P) || return 125
 	fi
 	mkdir "$home/tmp" || return 1
 	[[ "$concurrency" =~ ^[1-9][0-9]*$ ]] || concurrency=""
@@ -986,6 +988,7 @@ _run_project_validators() {
 	local scope=""
 	scopes=$(_validator_scopes) || return 1
 	snapshot_dir=$(mktemp -d) || return 1
+	snapshot_dir=$(cd "$snapshot_dir" && pwd -P) || return 1
 	while IFS= read -r scope; do
 		[[ -n "$scope" ]] || continue
 		( _run_scoped_node_checks "$pm" "$scope" "$validator_timeout" "$snapshot_dir" ) || {
