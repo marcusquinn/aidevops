@@ -1263,8 +1263,13 @@ _shim_prepare_ephemeral_body_file() {
 	local body_parent="${requested_body_file%/*}"
 	local body_name="${requested_body_file##*/}"
 	local parent_name="${body_parent##*/}"
-	local managed_root="${AIDEVOPS_TEMP_DIR:-${HOME:?}/.aidevops/.agent-workspace/tmp}"
-	managed_root=$(cd "$managed_root" 2>/dev/null && pwd -L) || {
+	local parent_root="${body_parent%/*}"
+	local managed_root="${AIDEVOPS_SENSITIVE_TEMP_DIR:-${HOME:?}/.aidevops-private/tmp}"
+	if [[ -L "$managed_root" ]]; then
+		printf '[aidevops][gh-ephemeral-body][BLOCK] Managed temporary root is unavailable.\n' >&2
+		return 1
+	fi
+	managed_root=$(cd "$managed_root" 2>/dev/null && pwd -P) || {
 		printf '[aidevops][gh-ephemeral-body][BLOCK] Managed temporary root is unavailable.\n' >&2
 		return 1
 	}
@@ -1272,9 +1277,15 @@ _shim_prepare_ephemeral_body_file() {
 	if [[ "$requested_body_file" != /* || "$current_body_file" != "$requested_body_file" || \
 		"$body_name" != "comment.md" || \
 		! "$parent_name" =~ ^aidevops-triage-comment\.[A-Za-z0-9]+$ || \
-		"${body_parent%/*}" != "$managed_root" || \
+		-L "$parent_root" || \
 		! -d "$body_parent" || -L "$body_parent" || \
 		! -f "$requested_body_file" || -L "$requested_body_file" ]]; then
+		printf '[aidevops][gh-ephemeral-body][BLOCK] Body is not a valid managed triage comment artifact.\n' >&2
+		return 1
+	fi
+	local parent_root_physical=""
+	parent_root_physical=$(cd "$parent_root" 2>/dev/null && pwd -P) || parent_root_physical=""
+	if [[ "$parent_root_physical" != "$managed_root" ]]; then
 		printf '[aidevops][gh-ephemeral-body][BLOCK] Body is not a valid managed triage comment artifact.\n' >&2
 		return 1
 	fi

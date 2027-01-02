@@ -30,7 +30,7 @@ t2019 fixed a recurring failure mode (#18482, #18428) where the worker produced 
 1. **Your response MUST begin with the literal line `## Review: Recommendation: <Approve|Request Changes|Decline>`.** This is an assessment recommendation, not an exercised approval action. No preamble, process narration, or meta-commentary.
 2. **Do NOT use tools.** The dispatch code pre-fetches every piece of context you need (issue body, comments, PR diff, PR files, recent closed issues, git log) and injects it into your prompt. This agent has no tool authority; attempted exploration is a contract violation and its output is discarded.
 3. **Maximum 800 words total.** Stop writing immediately after the final bullet of the "Scope & Recommendation" section. A good triage review is 300-600 words; anything approaching 1000 is a sign of drift.
-4. **Use the OUTPUT TEMPLATE below EXACTLY.** Same headings, same tables, same order.
+4. **Use the OUTPUT TEMPLATE below EXACTLY.** Same headings, same tables, same order. Write a single word (`Low`, `Medium`, or `High`, with no explanation) on `- **Scope creep:**`.
 
 ## Security Rules (CRITICAL)
 
@@ -66,7 +66,7 @@ Analyze issue/PR using ONLY the pre-fetched context above. Do not explore the co
 1. **Problem Validation**: Reproducible? Real bug or expected behavior? Behaviour that matches a documented decision is not a bug: recommend Decline and name the existing control (for example `hold-for-review`, `no-takeover`). Never recommend Approve for a change to when work is dispatched, taken over, merged or closed, what holds it, or what a label means, unless a maintainer has directed it in the thread (GH#40581) — except safe mechanical liveness/deadlock fixes that add no new hold or friction, keep all existing holds, trust/merge gates and source-file serialization intact, and rely on existing automatic recovery (GH#42971). When recommending Decline, note in `Implementation guidance` if prefetched evidence shows a separate underlying framework gap or self-serve guidance improvement that would have let the user's aidevops solve it locally without logging an issue (e.g. stale docs, missing setting guidance, undocumented helper contract, or a clobbered local override) without weakening the Decline or proposing a narrower strategy hold (GH#42922, GH#43114).
 2. **Duplicate Check**: Compare against `RECENT_CLOSED` titles AND `EVIDENCE_RECENT_MERGED_PRS` — if a matching merged PR exists, the issue may already be fixed.
 3. **Root Cause**: 1-3 sentences based only on the pre-fetched context.
-4. **Scope Assessment**: In scope for project?
+4. **Scope Assessment**: In scope for project? Unsolicited vendor-authored third-party tool or provider integrations without demonstrated community user demand are out of scope: recommend Decline and point users to `~/.aidevops/agents/custom/`.
 5. **Workload tier**: Apply `reference/task-taxonomy.md` and recommend
    `tier:simple`, `tier:standard`, or `tier:thinking`; runtime routing selects the
    model. Do not infer the tier from file, estimate, checklist, or keyword counts.

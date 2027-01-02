@@ -253,12 +253,21 @@ assert_ephemeral_comment_uses_exact_shim_without_rest_retry() {
 	mkdir -p "$body_dir"
 	printf 'Validated review\n\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) existing\n' >"$body_file"
 	local exact_command=""
+	local forwarded_body_file=""
 	local rest_calls=0
 	_gh_with_timeout() {
 		local op_class="$1"
 		shift
 		: "$op_class"
 		exact_command="${1:-}"
+		local prev="" arg=""
+		for arg in "$@"; do
+			if [[ "$prev" == "--body-file" ]]; then
+				forwarded_body_file="$arg"
+				break
+			fi
+			prev="$arg"
+		done
 		return 1
 	}
 	_rest_should_fallback() {
@@ -271,11 +280,12 @@ assert_ephemeral_comment_uses_exact_shim_without_rest_retry() {
 		gh_issue_comment 1 --repo o/r --body-file "$body_file" \
 		>/dev/null 2>&1 || call_status=$?
 	if [[ "$call_status" -ne 0 && "$rest_calls" -eq 0 &&
-		"$exact_command" == "${TEST_SCRIPTS_DIR}/gh" && -f "$body_file" ]]; then
-		print_result "ephemeral comment requires exact shim and disables REST retry" 0
+		"$exact_command" == "${TEST_SCRIPTS_DIR}/gh" &&
+		"$forwarded_body_file" == "$body_file" && -f "$body_file" ]]; then
+		print_result "ephemeral comment requires exact shim and preserves body-file without REST retry" 0
 	else
-		print_result "ephemeral comment requires exact shim and disables REST retry" 1 \
-			"status=${call_status}, rest_calls=${rest_calls}, command=${exact_command}, body_exists=$([[ -f "$body_file" ]] && printf yes || printf no)"
+		print_result "ephemeral comment requires exact shim and preserves body-file without REST retry" 1 \
+			"status=${call_status}, rest_calls=${rest_calls}, command=${exact_command}, forwarded=${forwarded_body_file}, body_exists=$([[ -f "$body_file" ]] && printf yes || printf no)"
 	fi
 	return 0
 }

@@ -1419,8 +1419,182 @@ test_comment_write_failure_is_infrastructure() {
 		ok=1
 		detail="${detail} advisory label written without comment"
 	fi
-	print_result "comment write failure is infrastructure and clears stale triage state" "$ok" "$detail"
+	if [[ "$_PAD_TRIAGE_LAST_OUTCOME" != "$_PAD_TRIAGE_OUTCOME_INFRASTRUCTURE_FAILED" ]]; then
+		ok=1
+		detail="${detail} outcome=${_PAD_TRIAGE_LAST_OUTCOME}"
+	fi
+	if _triage_infra_backoff_skip "28705" "owner/repo" "hash-comment-write"; then
+		ok=1
+		detail="${detail} comment-write backoff not activated"
+	fi
+	print_result "comment write failure is infrastructure, activates backoff, and clears stale triage state" "$ok" "$detail"
 	teardown_test_env
+}
+
+test_extract_claude_stream_json_deduplicates_result_text() {
+	setup_test_env
+	load_helpers_under_test
+	local payload="${TEST_ROOT}/claude-both.json"
+	local valid_review=""
+	valid_review=$(_valid_review_text)
+	local escaped=""
+	escaped=$(printf '%s' "$valid_review" | python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.stdin.read()))')
+	{
+		printf '{"type":"system","subtype":"init"}\n'
+		printf '{"type":"assistant","message":{"content":[{"type":"text","text":%s}]}}\n' "$escaped"
+		printf '{"type":"result","subtype":"success","result":%s}\n' "$escaped"
+	} >"$payload"
+	local extracted="" header_count=0
+	extracted=$(_extract_review_text_from_json "$payload")
+	header_count=$(printf '%s\n' "$extracted" | grep -cE '^## Review:' || true)
+
+	local result_only="${TEST_ROOT}/claude-result-only.json"
+	printf '{"type":"result","subtype":"success","result":%s}\n' "$escaped" >"$result_only"
+	local fallback_extracted=""
+	fallback_extracted=$(_extract_review_text_from_json "$result_only")
+	if [[ "$header_count" -eq 1 && "$fallback_extracted" == *"## Review: Recommendation: Approve"* ]]; then
+		print_result "Claude stream-json deduplicates assistant+result text while keeping result fallback" 0
+	else
+		print_result "Claude stream-json deduplicates assistant+result text while keeping result fallback" 1 \
+			"header_count=${header_count}"
+	fi
+	teardown_test_env
+	return 0
+}
+
+test_normalize_scope_creep_variants() {
+	setup_test_env
+	load_helpers_under_test
+	local valid_review="" variant="" normalized="" reason="" ok=0 details=""
+	valid_review=$(_valid_review_text)
+	for variant in \
+		'- **Scope creep:** Low — single-file fix' \
+		'- **Scope creep:** Low (narrow scope)' \
+		'- **Scope creep:** **Medium**' \
+		'- **Scope creep:** None'; do
+		normalized=$(_normalize_triage_review_text "${valid_review/- **Scope creep:** Low/$variant}")
+		reason=$(_triage_review_shape_failure_reason "$normalized" "issue")
+		if [[ -n "$reason" ]]; then
+			ok=1
+			details="${details} [${variant}->${reason}]"
+		fi
+	done
+	normalized=$(_normalize_triage_review_text "${valid_review/- **Scope creep:** Low/- **Scope creep:** Bogus}")
+	reason=$(_triage_review_shape_failure_reason "$normalized" "issue")
+	if [[ "$reason" != "invalid-review-shape" ]]; then
+		ok=1
+		details="${details} bogus=${reason:-<empty>}"
+	fi
+	print_result "normalize canonicalizes harmless Scope creep variants and rejects invalid values" "$ok" "$details"
+	teardown_test_env
+	return 0
+}
+
+test_comment_write_failure_classifies_policy_block() {
+	setup_test_env
+	load_helpers_under_test
+	local stderr_file="${TEST_ROOT}/policy-block.stderr"
+	printf '[aidevops][gh-ephemeral-body][BLOCK] Body is not a valid managed triage comment artifact.\n' >"$stderr_file"
+	local detail=""
+	detail=$(_triage_comment_write_failure_detail 1 "$stderr_file")
+	if [[ "$detail" == "rc=1 category=policy-blocked" ]]; then
+		print_result "comment write failure classifies shim/wrapper [BLOCK] as policy-blocked" 0
+	else
+		print_result "comment write failure classifies shim/wrapper [BLOCK] as policy-blocked" 1 "detail=${detail}"
+	fi
+	teardown_test_env
+	return 0
+}
+
+test_post_triage_review_comment_end_to_end_sensitive_temp() {
+	setup_test_env
+	local e2e_collab="${TEST_ROOT}/collab-temp"
+	local e2e_sensitive="${TEST_ROOT}/private-sensitive-temp"
+	local e2e_bin="${TEST_ROOT}/bin"
+	local e2e_captured="${TEST_ROOT}/e2e-captured.txt"
+	local e2e_sig="${TEST_ROOT}/e2e-sig.sh"
+	(umask 077 && mkdir -p "$e2e_collab" "$e2e_sensitive" "$e2e_bin" "${HOME}/.config/aidevops")
+	printf '{"initialized_repos":[{"slug":"owner/repo","role":"maintainer"}]}\n' >"${HOME}/.config/aidevops/repos.json"
+	cat >"$e2e_sig" <<'E2E_SIG_STUB'
+#!/usr/bin/env bash
+printf '\n<!-- aidevops:origin:worker -->\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v9.9.9 fixture\n'
+exit 0
+E2E_SIG_STUB
+	chmod +x "$e2e_sig"
+	cat >"${e2e_bin}/gh" <<'NATIVE_GH_STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "api" && "${2:-}" == "user" ]]; then
+	printf 'managed\n'
+	exit 0
+fi
+if [[ "${1:-}" == "api" && "${2:-}" == *"/collaborators/"*"/permission" ]]; then
+	printf 'write\n'
+	exit 0
+fi
+if [[ "${1:-}" == "api" && ( "${2:-}" == "repos/owner/repo" || "${2:-}" == "/repos/owner/repo" ) ]]; then
+	printf 'false\n'
+	exit 0
+fi
+if [[ "${1:-}" == "auth" && "${2:-}" == "token" ]]; then
+	printf 'fixture-token\n'
+	exit 0
+fi
+if [[ "${1:-}" == "issue" && "${2:-}" == "comment" ]]; then
+	if compgen -G "${E2E_SENSITIVE_DIR}/aidevops-triage-comment.*" >/dev/null; then
+		exit 94
+	fi
+	prev=""
+	for arg in "$@"; do
+		if [[ "$prev" == "--body-file" ]]; then
+			[[ "$arg" == "/dev/fd/9" ]] || exit 92
+			cat "$arg" >"$E2E_CAPTURED_FILE" || exit 93
+			exit 0
+		fi
+		prev="$arg"
+	done
+	exit 91
+fi
+exit 0
+NATIVE_GH_STUB
+	chmod +x "${e2e_bin}/gh"
+	local scripts_dir=""
+	scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+	local e2e_err="${TEST_ROOT}/e2e.err"
+	local rc=0
+	(
+		export PATH="${e2e_bin}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+		export AIDEVOPS_TEMP_DIR="$e2e_collab"
+		export AIDEVOPS_SENSITIVE_TEMP_DIR="$e2e_sensitive"
+		export E2E_SENSITIVE_DIR="$e2e_sensitive"
+		export E2E_CAPTURED_FILE="$e2e_captured"
+		export AIDEVOPS_HEADLESS=true
+		export LOGFILE="$LOGFILE"
+		export TRIAGE_SIGNATURE_HELPER="$e2e_sig"
+		unset -f gh gh_issue_comment 2>/dev/null || true
+		unset _PULSE_ANCILLARY_DISPATCH_LOADED \
+			_PULSE_ANCILLARY_DISPATCH_CORE_SH_LOADED \
+			_PULSE_ANCILLARY_DISPATCH_EVIDENCE_SH_LOADED \
+			_PULSE_ANCILLARY_DISPATCH_REVIEW_SH_LOADED \
+			_SENSITIVE_TEMP_HELPER_LOADED \
+			_SHARED_GH_WRAPPERS_LOADED \
+			_SHARED_GH_WRAPPERS_CREATE_LOADED 2>/dev/null || true
+		# shellcheck disable=SC1091
+		source "${scripts_dir}/shared-gh-wrappers.sh"
+		# shellcheck disable=SC1091
+		source "${scripts_dir}/pulse-ancillary-dispatch.sh"
+		_post_triage_review_comment "43971" "owner/repo" "$(_valid_review_text)"
+	) >"$e2e_err" 2>&1 || rc=$?
+	if [[ "$rc" -eq 0 && -s "$e2e_captured" ]] &&
+		grep -qF "## Review: Recommendation: Approve" "$e2e_captured" &&
+		grep -qF "<!-- aidevops:triage-review -->" "$e2e_captured" &&
+		! compgen -G "${e2e_sensitive}/aidevops-triage-comment.*" >/dev/null; then
+		print_result "end-to-end _post_triage_review_comment succeeds through gh_issue_comment and gh shim with separate sensitive temp root" 0
+	else
+		print_result "end-to-end _post_triage_review_comment succeeds through gh_issue_comment and gh shim with separate sensitive temp root" 1 \
+			"rc=${rc} captured_exists=$([[ -s "$e2e_captured" ]] && echo yes || echo no) out=$(tr '\n' ' ' <"$e2e_err" 2>/dev/null)"
+	fi
+	teardown_test_env
+	return 0
 }
 
 _formatted_review_variant_text() {
@@ -1585,6 +1759,10 @@ main() {
 	test_issue_text_change_before_post_blocks_comment_and_cache
 	test_issue_public_revision_change_before_post_blocks_comment_and_cache
 	test_comment_write_failure_is_infrastructure
+	test_extract_claude_stream_json_deduplicates_result_text
+	test_normalize_scope_creep_variants
+	test_comment_write_failure_classifies_policy_block
+	test_post_triage_review_comment_end_to_end_sensitive_temp
 	test_post_escalation_handles_oversized_reason
 
 	echo ""

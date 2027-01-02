@@ -273,15 +273,17 @@ chmod +x "$TMP/scripts/gh-signature-helper.sh"
 # =============================================================================
 echo ""
 echo "Test 5a: managed ephemeral body is unlinked before native transport"
-managed_root="$TMP/managed-temp"
+managed_root="$TMP/managed-sensitive-temp"
+collab_temp_root="$TMP/collab-temp"
 ephemeral_parent="${managed_root}/aidevops-triage-comment.Ab12Cd"
 ephemeral_body="${ephemeral_parent}/comment.md"
-mkdir -p "$ephemeral_parent"
+mkdir -p "$ephemeral_parent" "$collab_temp_root"
 printf 'validated review body\n\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v9.9.9 fixture\n' >"$ephemeral_body"
 _reset_log
 STUB_GH_EPHEMERAL_SOURCE="$ephemeral_body" \
 	STUB_GH_EPHEMERAL_PARENT="$ephemeral_parent" \
-	AIDEVOPS_TEMP_DIR="$managed_root" \
+	AIDEVOPS_TEMP_DIR="$collab_temp_root" \
+	AIDEVOPS_SENSITIVE_TEMP_DIR="$managed_root" \
 	AIDEVOPS_GH_EPHEMERAL_BODY_FILE="$ephemeral_body" \
 	"$SHIM_RUN" issue comment 790 --repo owner/repo --body-file "$ephemeral_body" \
 	2>"$TMP/ephemeral.err"
@@ -302,6 +304,28 @@ else
 	_fail "ephemeral body argv isolation" "argv contained review content"
 fi
 
+# Reject ephemeral body placed in collaborative AIDEVOPS_TEMP_DIR instead of sensitive temp root.
+collab_parent="${collab_temp_root}/aidevops-triage-comment.Xy90Za"
+collab_body="${collab_parent}/comment.md"
+mkdir -p "$collab_parent"
+printf 'collab review body\n\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v9.9.9 fixture\n' >"$collab_body"
+_reset_log
+if STUB_GH_EPHEMERAL_SOURCE="$collab_body" \
+	STUB_GH_EPHEMERAL_PARENT="$collab_parent" \
+	AIDEVOPS_TEMP_DIR="$collab_temp_root" \
+	AIDEVOPS_SENSITIVE_TEMP_DIR="$managed_root" \
+	AIDEVOPS_GH_EPHEMERAL_BODY_FILE="$collab_body" \
+	"$SHIM_RUN" issue comment 793 --repo owner/repo --body-file "$collab_body" \
+	2>"$TMP/ephemeral-wrong-root.err"; then
+	_fail "ephemeral wrong-root gate" "shim accepted non-sensitive AIDEVOPS_TEMP_DIR artifact"
+elif [[ ! -s "$STUB_GH_MAIN_CALL_LOG" ]] &&
+	grep -q 'not a valid managed triage comment artifact' "$TMP/ephemeral-wrong-root.err"; then
+	_pass "ephemeral body outside sensitive temp root is blocked"
+else
+	_fail "ephemeral wrong-root gate" "native call log or diagnostic mismatch"
+fi
+rm -rf "$collab_parent"
+
 blocked_parent="${managed_root}/aidevops-triage-comment.Ef34Gh"
 blocked_body="${blocked_parent}/comment.md"
 mkdir -p "$blocked_parent"
@@ -310,7 +334,8 @@ printf 'unexpected\n' >"${blocked_parent}/unexpected"
 _reset_log
 if STUB_GH_EPHEMERAL_SOURCE="$blocked_body" \
 	STUB_GH_EPHEMERAL_PARENT="$blocked_parent" \
-	AIDEVOPS_TEMP_DIR="$managed_root" \
+	AIDEVOPS_TEMP_DIR="$collab_temp_root" \
+	AIDEVOPS_SENSITIVE_TEMP_DIR="$managed_root" \
 	AIDEVOPS_GH_EPHEMERAL_BODY_FILE="$blocked_body" \
 	"$SHIM_RUN" issue comment 791 --repo owner/repo --body-file "$blocked_body" \
 	2>"$TMP/ephemeral-cleanup.err"; then
@@ -329,7 +354,8 @@ mkdir -p "$bypass_parent"
 printf 'validated bypass body\n\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v9.9.9 fixture\n' >"$bypass_body"
 _reset_log
 if AIDEVOPS_GH_SHIM_DISABLE=1 \
-	AIDEVOPS_TEMP_DIR="$managed_root" \
+	AIDEVOPS_TEMP_DIR="$collab_temp_root" \
+	AIDEVOPS_SENSITIVE_TEMP_DIR="$managed_root" \
 	AIDEVOPS_GH_EPHEMERAL_BODY_FILE="$bypass_body" \
 	"$SHIM_RUN" issue comment 792 --repo owner/repo --body-file "$bypass_body" \
 	2>"$TMP/ephemeral-bypass.err"; then

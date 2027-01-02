@@ -85,6 +85,7 @@ SPAM_THRESHOLD="${ECSD_SPAM_THRESHOLD:-5}"
 AMBIGUOUS_THRESHOLD="${ECSD_AMBIGUOUS_THRESHOLD:-3}"
 DOMAIN_REPEAT_MIN="${ECSD_DOMAIN_REPEAT_MIN:-3}"
 FILELINE_MIN="${ECSD_FILELINE_MIN:-3}"
+CAMPAIGN_MIN="${ECSD_CROSS_REPO_CAMPAIGN_MIN:-5}"
 
 # WEIGHT_NON_COLLAB tuned to 2 (down from the spec's starting value of 3) so
 # that ordinary non-collaborator bug reports score below the ambiguous threshold
@@ -100,6 +101,10 @@ WEIGHT_FILELINE_REFS=1
 # GH#35655: any URL-shortener/redirector link (configs/redirect-hosts.conf)
 # from a non-collaborator is spam by policy: 2 (non-collab) + 3 = 5.
 WEIGHT_REDIRECT_LINK=3
+# GH#43971: unsolicited vendor-authored integration pitch (+2 => 4 ambiguous
+# alone; +2 cross-repo campaign velocity => 6 spam-likely, e.g. #43970).
+WEIGHT_VENDOR_PROMO=2
+WEIGHT_PROMO_CAMPAIGN=2
 REDIRECT_SCANNER="${SCRIPT_DIR}/redirect_link_policy.py"
 
 # Hosts excluded from single-domain repetition (always lowercased).
@@ -207,6 +212,25 @@ _priv_count_fileline_refs() {
 	return 0
 }
 
+# Look up GitHub author_association and user.login in one REST call.
+# Args: $1 = type (issue|pr), $2 = number, $3 = slug
+# Output: "<ASSOC>|<LOGIN>"
+_priv_get_author_meta() {
+	local type="$1" num="$2" slug="$3"
+	local endpoint
+	case "$type" in
+	pr | pull) endpoint="repos/${slug}/pulls/${num}" ;;
+	*) endpoint="repos/${slug}/issues/${num}" ;;
+	esac
+	local meta
+	if ! meta=$(gh api "$endpoint" --jq '"\(.author_association // "UNKNOWN")|\(.user.login // "")"' 2>/dev/null); then
+		meta="${ECSD_UNKNOWN_ASSOC}|"
+	fi
+	[[ -z "$meta" ]] && meta="${ECSD_UNKNOWN_ASSOC}|"
+	printf '%s\n' "$meta"
+	return 0
+}
+
 # Look up GitHub author_association via REST. The REST endpoint is in a
 # separate rate-limit pool from GraphQL, which keeps this resilient when
 # GraphQL is exhausted (t2574, t2744).
@@ -214,17 +238,9 @@ _priv_count_fileline_refs() {
 # Output: assoc string (UPPERCASE) or "UNKNOWN" on error.
 _priv_get_author_association() {
 	local type="$1" num="$2" slug="$3"
-	local endpoint
-	case "$type" in
-	pr | pull) endpoint="repos/${slug}/pulls/${num}" ;;
-	*) endpoint="repos/${slug}/issues/${num}" ;;
-	esac
-	local assoc
-	if ! assoc=$(gh api "$endpoint" --jq ".author_association // \"${ECSD_UNKNOWN_ASSOC}\"" 2>/dev/null); then
-		assoc="$ECSD_UNKNOWN_ASSOC"
-	fi
-	[[ -z "$assoc" ]] && assoc="$ECSD_UNKNOWN_ASSOC"
-	echo "$assoc"
+	local meta
+	meta=$(_priv_get_author_meta "$type" "$num" "$slug")
+	printf '%s\n' "${meta%%|*}"
 	return 0
 }
 
@@ -292,6 +308,195 @@ _priv_redirect_link_signal() {
 	return 0
 }
 
+# Strip only a recognized trailing aidevops signature footer at EOF so signed
+# issues do not treat the framework's own attribution link as a promotional
+# host, while never allowing an embedded marker to hide subsequent content.
+# Args: $1 = body text
+_priv_strip_signature_footer() {
+	local body="$1"
+	[[ -z "$body" ]] && return 0
+	awk '
+	{
+		lines[NR] = $0
+		clean = $0
+		sub(/\r$/, "", clean)
+		if (clean == "<!-- aidevops:sig -->") {
+			sig_idx = NR
+		}
+	}
+	END {
+		cutoff = NR
+		if (sig_idx > 0 && (NR - sig_idx) <= 4) {
+			attr_idx = 0
+			next1 = (sig_idx + 1 <= NR) ? lines[sig_idx + 1] : ""
+			sub(/\r$/, "", next1)
+			next2 = (sig_idx + 2 <= NR) ? lines[sig_idx + 2] : ""
+			sub(/\r$/, "", next2)
+			if (next1 == "---" && index(next2, "[aidevops.sh](https://aidevops.sh)") == 1) {
+				attr_idx = sig_idx + 2
+			} else if (next1 ~ /^<sub>.*\[aidevops\.sh\]\(https:\/\/aidevops\.sh\).*<\/sub>$/) {
+				attr_idx = sig_idx + 1
+			}
+			if (attr_idx > 0) {
+				tail_ok = 1
+				for (i = attr_idx + 1; i <= NR; i++) {
+					tail = lines[i]
+					sub(/\r$/, "", tail)
+					if (tail !~ /^[[:space:]]*$/) {
+						tail_ok = 0
+						break
+					}
+				}
+				attr = lines[attr_idx]
+				sub(/\r$/, "", attr)
+				gsub(/https:\/\/(aidevops\.sh|opencode\.ai|claude\.ai|docs\.anthropic\.com|anthropic\.com|openai\.com|cursor\.com|antigravity\.google|github\.com\/marcusquinn\/aidevops)/, "", attr)
+				if (tail_ok && attr !~ /https?:\/\//) {
+					cutoff = sig_idx - 1
+				}
+			}
+		}
+		for (i = 1; i <= cutoff; i++) {
+			print lines[i]
+		}
+	}
+	' <<<"$body"
+	return 0
+}
+
+# Strip triple-backtick fenced code blocks so quoted examples do not trigger
+# prose-level spam signals.
+# Args: $1 = body text
+_priv_strip_fenced_code_blocks() {
+	local body="$1"
+	[[ -z "$body" ]] && return 0
+	printf '%s\n' "$body" | awk 'BEGIN { f = "\140\140\140" } { s = $0; sub(/^[[:space:]]*/, "", s); if (index(s, f) == 1) { fence = !fence; next } } !fence { print }'
+	return 0
+}
+
+# Return the most frequent external host (lowercased) in the body, or empty.
+# Args: $1 = body text
+_priv_top_external_host() {
+	local body="$1"
+	local content hosts
+	content=$(_priv_strip_signature_footer "$body")
+	hosts=$(_priv_extract_external_hosts "$content")
+	[[ -z "$hosts" ]] && return 0
+	printf '%s\n' "$hosts" | sort | uniq -c | sort -rn | awk 'NR == 1 { top = $2 } END { if (top != "") print top }'
+	return 0
+}
+
+# Derive a searchable product/brand token from an external hostname, skipping
+# generic hosting/doc platforms and core framework/runtime hosts.
+# Args: $1 = host
+_priv_extract_brand_token() {
+	local host="$1"
+	[[ -z "$host" ]] && return 0
+	local stripped
+	stripped=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]' |
+		sed -E 's/^(www|api|docs|app|direct|cdn|blog|status|console|dashboard|cloud)\.//')
+	local token="${stripped%%.*}"
+	[[ "${#token}" -ge 4 && "$token" =~ ^[a-z0-9-]+$ ]] || return 0
+	case "$token" in
+	example | localhost | vercel | netlify | cloudflare | amazonaws | googleapis | npmjs | pypi | medium | substack | youtube | youtu | reddit | notion | linear | discord | slack | gist | gitlab | bitbucket | stackoverflow | wikipedia | anthropic | openai | google | microsoft | apple | aidevops | opencode | antigravity | claude)
+		return 0
+		;;
+	esac
+	printf '%s\n' "$token"
+	return 0
+}
+
+# Return 1 when prose outside fenced code blocks combines explicit vendor
+# self-affiliation disclosure with an external URL and third-party integration
+# pitch language (GH#43971; e.g. #43970 BeatAPI, #42293 NetAPI, #38459 VPNDetection).
+# Args: $1 = body text
+_priv_vendor_promo_signal() {
+	local body="$1"
+	[[ -z "$body" ]] && {
+		echo 0
+		return 0
+	}
+	local prose hosts
+	prose=$(_priv_strip_signature_footer "$body")
+	prose=$(_priv_strip_fenced_code_blocks "$prose")
+	hosts=$(_priv_extract_external_hosts "$prose")
+	[[ -z "$hosts" ]] && {
+		echo 0
+		return 0
+	}
+	if ! grep -Eiq '(^|[^A-Za-z0-9_])(provider|helper|integration|preset|agent doc|adapter|gateway|mcp server)([^A-Za-z0-9_]|$)|third-party tool integration' <<<"$prose"; then
+		echo 0
+		return 0
+	fi
+	local excluded_re='[[:space:]](aidevops|macos|linux|ubuntu|debian|windows|docker|podman|opencode|claude|codex|antigravity|github|pulse|homebrew|node|python|bash|zsh|git|curl|tests?|this|that|it|my|our|a|an|the|local|locally|into)$'
+	local match_line=""
+	match_line=$(printf '%s\n' "$prose" |
+		grep -Eo "(^|[^A-Za-z])(I (work on|build|built|created|founded|co-founded|maintain)|I('m| am) (a |the )?(founder|co-founder|creator|author|maintainer|developer|builder) (of|behind|at|for)|[Ww]e (build|built|maintain|operate))[[:space:]]+[A-Za-z0-9._-]+" 2>/dev/null |
+		sed -E 's/[.,;:!?]+$//' || true)
+	if [[ -n "$match_line" ]] && grep -Eviq "$excluded_re" <<<"$match_line"; then
+		echo 1
+		return 0
+	fi
+	# "I run <Brand>" / "We run <Brand>" is ordinary usage in bug reports (e.g.
+	# "I run Firefox"); only score it as vendor affiliation when the named
+	# product matches an external URL brand in the issue AND the prose makes an
+	# explicit integration proposal (e.g. #42293).
+	local run_matches=""
+	run_matches=$(printf '%s\n' "$prose" |
+		grep -Eo "(^|[^A-Za-z])(I|[Ww]e) run[[:space:]]+[A-Za-z0-9._-]+" 2>/dev/null |
+		sed -E 's/[.,;:!?]+$//' || true)
+	if [[ -n "$run_matches" ]] &&
+		grep -Eiq 'third-party tool integration|opt-in|would you (be open|approve|accept)|happy to (open|send|submit) (a |the )?pr|add .* (provider|helper|integration|preset|adapter|gateway|mcp server)' <<<"$prose"; then
+		local run_line run_token host brand
+		while IFS= read -r run_line; do
+			[[ -z "$run_line" ]] && continue
+			grep -Eiq "$excluded_re" <<<"$run_line" && continue
+			run_token=$(printf '%s' "${run_line##* }" | tr '[:upper:]' '[:lower:]')
+			while IFS= read -r host; do
+				brand=$(_priv_extract_brand_token "$host")
+				if [[ -n "$brand" && "$run_token" == "$brand" ]]; then
+					echo 1
+					return 0
+				fi
+			done <<<"$hosts"
+		done <<<"$run_matches"
+	fi
+	echo 0
+	return 0
+}
+
+# Return 1 when the author has >= CAMPAIGN_MIN GitHub issues/PRs mentioning the
+# same external product brand across >= 2 repositories (fail-open 0 on API errors).
+# Args: $1 = author login, $2 = body text
+_priv_author_promo_campaign_signal() {
+	local author="$1" body="$2"
+	if [[ "${ECSD_CHECK_CAMPAIGN:-1}" == "0" || -z "$author" || ! "$author" =~ ^[A-Za-z0-9-]+$ ]]; then
+		echo 0
+		return 0
+	fi
+	local top_host brand campaign_meta count repo_count
+	top_host=$(_priv_top_external_host "$body")
+	brand=$(_priv_extract_brand_token "$top_host")
+	[[ -z "$brand" ]] && {
+		echo 0
+		return 0
+	}
+	if ! campaign_meta=$(gh api "search/issues?q=author:${author}+${brand}&per_page=10" \
+		--jq '"\(.total_count // 0)|\([(.items // [])[].repository_url] | unique | length)"' 2>/dev/null); then
+		echo 0
+		return 0
+	fi
+	count="${campaign_meta%%|*}"
+	repo_count="${campaign_meta#*|}"
+	[[ "$count" =~ ^[0-9]+$ ]] || count=0
+	[[ "$repo_count" =~ ^[0-9]+$ ]] || repo_count=0
+	if [[ "$count" -ge "$CAMPAIGN_MIN" && "$repo_count" -ge 2 ]]; then
+		echo 1
+	else
+		echo 0
+	fi
+	return 0
+}
+
 # Fetch issue/PR body via the rate-limit-aware wrapper.
 # Args: $1 = type (issue|pr), $2 = number, $3 = slug
 _priv_get_body() {
@@ -306,15 +511,18 @@ _priv_get_body() {
 }
 
 # Compose composite score and pipe-delimited breakdown.
-# Args: $1 = body, $2 = type, $3 = number, $4 = slug, $5 = optional precomputed author_association
-# Output: score|verdict|assoc=X|domain_max=N|patterns=N|fileline=N|redirect=N
+# Args: $1 = body, $2 = type, $3 = number, $4 = slug, $5 = optional precomputed author_association, $6 = optional precomputed author login
+# Output: score|verdict|assoc=X|domain_max=N|patterns=N|fileline=N|redirect=N|vendor_promo=N|campaign=N
 _priv_compute_score() {
 	local body="$1" type="$2" num="$3" slug="$4"
 
-	local assoc
-	assoc="${5:-}"
+	local assoc="${5:-}"
+	local author="${6:-}"
 	if [[ -z "$assoc" ]]; then
-		assoc=$(_priv_get_author_association "$type" "$num" "$slug")
+		local meta
+		meta=$(_priv_get_author_meta "$type" "$num" "$slug")
+		assoc="${meta%%|*}"
+		[[ -n "$author" ]] || author="${meta#*|}"
 	fi
 	local non_collab
 	non_collab=$(_priv_is_non_collaborator "$assoc")
@@ -335,12 +543,22 @@ _priv_compute_score() {
 	local redirect_signal
 	redirect_signal=$(_priv_redirect_link_signal "$body")
 
+	local vendor_promo_signal
+	vendor_promo_signal=$(_priv_vendor_promo_signal "$body")
+
+	local campaign_signal=0
+	if [[ "$non_collab" -eq 1 && -n "$author" && ("$vendor_promo_signal" -eq 1 || "$domain_max" -ge 1) ]]; then
+		campaign_signal=$(_priv_author_promo_campaign_signal "$author" "$body")
+	fi
+
 	local score=0
 	score=$((score + non_collab * WEIGHT_NON_COLLAB))
 	score=$((score + domain_signal * WEIGHT_DOMAIN_REPEAT))
 	score=$((score + patterns * WEIGHT_PATTERN_MATCH))
 	score=$((score + fileline_signal * WEIGHT_FILELINE_REFS))
 	score=$((score + redirect_signal * WEIGHT_REDIRECT_LINK))
+	score=$((score + vendor_promo_signal * WEIGHT_VENDOR_PROMO))
+	score=$((score + campaign_signal * WEIGHT_PROMO_CAMPAIGN))
 
 	local verdict
 	if [[ "$score" -ge "$SPAM_THRESHOLD" ]]; then
@@ -351,8 +569,8 @@ _priv_compute_score() {
 		verdict="clean"
 	fi
 
-	printf '%d|%s|assoc=%s|domain_max=%d|patterns=%d|fileline=%d|redirect=%d\n' \
-		"$score" "$verdict" "$assoc" "$domain_max" "$patterns" "$fileline" "$redirect_signal"
+	printf '%d|%s|assoc=%s|domain_max=%d|patterns=%d|fileline=%d|redirect=%d|vendor_promo=%d|campaign=%d\n' \
+		"$score" "$verdict" "$assoc" "$domain_max" "$patterns" "$fileline" "$redirect_signal" "$vendor_promo_signal" "$campaign_signal"
 	return 0
 }
 
@@ -480,14 +698,18 @@ cmd_score() {
 
 	if [[ "$json" -eq 1 ]]; then
 		# Use jq to keep JSON valid if string fields contain special characters.
-		local score verdict assoc_raw domain_raw patterns_raw fileline_raw redirect_raw
-		IFS='|' read -r score verdict assoc_raw domain_raw patterns_raw fileline_raw redirect_raw <<<"$result"
+		local score verdict assoc_raw domain_raw patterns_raw fileline_raw redirect_raw vendor_raw campaign_raw
+		IFS='|' read -r score verdict assoc_raw domain_raw patterns_raw fileline_raw redirect_raw vendor_raw campaign_raw <<<"$result"
 		local assoc="${assoc_raw#*=}"
 		local domain="${domain_raw#*=}"
 		local patterns="${patterns_raw#*=}"
 		local fileline="${fileline_raw#*=}"
 		local redirect="${redirect_raw#*=}"
+		local vendor_promo="${vendor_raw#*=}"
+		local promo_campaign="${campaign_raw#*=}"
 		[[ "$redirect" =~ ^[0-9]+$ ]] || redirect=0
+		[[ "$vendor_promo" =~ ^[0-9]+$ ]] || vendor_promo=0
+		[[ "$promo_campaign" =~ ^[0-9]+$ ]] || promo_campaign=0
 		jq -n \
 			--arg type "$type" \
 			--argjson number "$num" \
@@ -499,7 +721,9 @@ cmd_score() {
 			--argjson patterns "$patterns" \
 			--argjson fileline_refs "$fileline" \
 			--argjson redirect_link "$redirect" \
-			'{type: $type, number: $number, repo: $repo, score: $score, verdict: $verdict, author_association: $author_association, domain_max: $domain_max, patterns: $patterns, fileline_refs: $fileline_refs, redirect_link: $redirect_link}'
+			--argjson vendor_promo "$vendor_promo" \
+			--argjson promo_campaign "$promo_campaign" \
+			'{type: $type, number: $number, repo: $repo, score: $score, verdict: $verdict, author_association: $author_association, domain_max: $domain_max, patterns: $patterns, fileline_refs: $fileline_refs, redirect_link: $redirect_link, vendor_promo: $vendor_promo, promo_campaign: $promo_campaign}'
 	else
 		printf '%s\n' "$result"
 	fi
@@ -540,7 +764,7 @@ cmd_batch() {
 	label_q=$(jq -rn --arg label "$label" '$label | @uri')
 	local issues
 	issues=$(gh api --paginate "repos/${slug}/issues?state=open&labels=${label_q}&per_page=100" \
-		--jq '.[] | select(.pull_request | not) | {number, body: (.body // ""), author_association: (.author_association // "UNKNOWN")} | @base64' \
+		--jq '.[] | select(.pull_request | not) | {number, body: (.body // ""), author_association: (.author_association // "UNKNOWN"), author: (.user.login // "")} | @base64' \
 		2>/dev/null || true)
 
 	if [[ -z "$issues" ]]; then
@@ -551,16 +775,17 @@ cmd_batch() {
 	local row
 	while IFS= read -r row; do
 		[[ -z "$row" ]] && continue
-		local n body assoc
+		local n body assoc author
 		n=$(jq -rn --arg row "$row" '$row | @base64d | fromjson | .number')
 		body=$(jq -rn --arg row "$row" '$row | @base64d | fromjson | .body // ""')
 		assoc=$(jq -rn --arg row "$row" '$row | @base64d | fromjson | .author_association // "UNKNOWN"')
+		author=$(jq -rn --arg row "$row" '$row | @base64d | fromjson | .author // ""')
 		if [[ -z "$body" ]]; then
 			printf 'issue#%s\tERROR\tcould not fetch body\n' "$n"
 			continue
 		fi
 		local result
-		result=$(_priv_compute_score "$body" "issue" "$n" "$slug" "$assoc")
+		result=$(_priv_compute_score "$body" "issue" "$n" "$slug" "$assoc" "$author")
 		local verdict
 		verdict=$(printf '%s' "$result" | cut -d'|' -f2)
 		printf 'issue#%s\t%s\t%s\n' "$n" "$verdict" "$result"
@@ -594,14 +819,19 @@ SCORING (composed):
   +2  any external host appears >=ECSD_DOMAIN_REPEAT_MIN times (default 3)
   +1  per pattern match in unsolicited_disclosure_marketing category
   +1  >=ECSD_FILELINE_MIN evidence-styled file:line refs (default 3)
+  +3  URL-shortener/redirector link (configs/redirect-hosts.conf)
+  +2  vendor self-affiliation integration pitch with external URL
+  +2  cross-repo promo campaign (>=ECSD_CROSS_REPO_CAMPAIGN_MIN issues/PRs for same brand)
 
 ENV OVERRIDES:
-  ECSD_SPAM_THRESHOLD       (default 5)
-  ECSD_AMBIGUOUS_THRESHOLD  (default 3)
-  ECSD_DOMAIN_REPEAT_MIN    (default 3)
-  ECSD_FILELINE_MIN         (default 3)
-  ECSD_EXCLUDE_HOSTS        comma list (default github.com,githubusercontent.com)
-  ECSD_QUIET=1              suppress info/warn logging on stderr
+  ECSD_SPAM_THRESHOLD            (default 5)
+  ECSD_AMBIGUOUS_THRESHOLD       (default 3)
+  ECSD_DOMAIN_REPEAT_MIN         (default 3)
+  ECSD_FILELINE_MIN              (default 3)
+  ECSD_CROSS_REPO_CAMPAIGN_MIN   (default 5)
+  ECSD_CHECK_CAMPAIGN            (default 1; set 0 to skip GitHub search query)
+  ECSD_EXCLUDE_HOSTS             comma list (default github.com,githubusercontent.com)
+  ECSD_QUIET=1                   suppress info/warn logging on stderr
 
 EXAMPLES:
   # Check the canonical incident (#20978):
