@@ -2,7 +2,6 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
 import {
-  providerHasUsableCredentials,
   routingCandidateIndex,
   routingCandidates,
   routingModelIdentity,
@@ -10,9 +9,9 @@ import {
   nextRoutingTier,
   selectConnectedRoutingCandidate,
 } from "./model-routing.mjs";
-import { activeLocalOnlyPolicy, isLocalProvider } from "./local-only-policy.mjs";
 import { loadDelegatedDomainKnowledge } from "./agent-loader.mjs";
 import { SPECIALIST_ADVISOR, validateSpecialistRequest } from "./specialist-advisor.mjs";
+import { specialistCatalogueGap } from "./specialist-advisor-catalogue.mjs";
 import { NAMED_MODEL_REVIEW, routeNamedModelMessage } from "./named-model-review.mjs";
 import { loadChildSessionWithParent, routeCreativeMessage } from "./subagent-parent-routing.mjs";
 import { BROWSER_AGENT, routeBrowserDelegate } from "./browser-delegate-routing.mjs";
@@ -102,49 +101,6 @@ function applySpecialistPolicy(context, agentName, text, policy) {
   validateSpecialistRequest(text);
   policy.effort = "thinking";
   policy.reason = "specialist_advice";
-}
-
-const MAX_CATALOGUE_HINT_MODELS = 12;
-
-function providerModelMap(provider) {
-  const models = provider?.models;
-  return models && typeof models === "object" && !Array.isArray(models) ? models : {};
-}
-
-function formatCatalogueModels(providerID, models, routing, availability) {
-  const denied = providerID === "openai" && availability?.openAIAuthType === "oauth"
-    ? new Set(routing?.chatgptOAuthUnsupported || [])
-    : null;
-  const names = [...new Set(
-    Object.entries(models)
-      .map(([key, value]) => (typeof value?.id === "string" && value.id ? value.id : key))
-      .filter((id) => id && (!denied || !denied.has(id))),
-  )].sort();
-  if (names.length === 0) return "no routable models listed";
-  const shown = names.slice(0, MAX_CATALOGUE_HINT_MODELS).join(", ");
-  const overflow = names.length - MAX_CATALOGUE_HINT_MODELS;
-  return overflow > 0 ? `available: ${shown}, +${overflow} more` : `available: ${shown}`;
-}
-
-function connectedRoutableProvider(providerState, providerID) {
-  const policy = activeLocalOnlyPolicy();
-  if (policy?.bound && !isLocalProvider(policy, providerID)) return null;
-  const connected = Array.isArray(providerState?.connected) ? providerState.connected : [];
-  if (!connected.includes(providerID) || !Array.isArray(providerState?.all)) return null;
-  const provider = providerState.all.find((entry) => entry?.id === providerID);
-  return provider && providerHasUsableCredentials(provider) ? provider : null;
-}
-
-function specialistCatalogueGap(providerState, model, routing, availability) {
-  const { providerID, modelID } = routingModelIdentity(model);
-  if (!providerID || !modelID) return "";
-  const provider = connectedRoutableProvider(providerState, providerID);
-  if (!provider) return "";
-  const models = providerModelMap(provider);
-  const catalogued = Object.entries(models).some(([key, value]) => key === modelID || value?.id === modelID);
-  if (catalogued) return "";
-  const detail = formatCatalogueModels(providerID, models, routing, availability);
-  return `${model} is not in the '${providerID}' provider catalogue (${detail})`;
 }
 
 async function checkSpecialistAvailability(context, policy) {
