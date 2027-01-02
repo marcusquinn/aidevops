@@ -15,8 +15,10 @@ from __future__ import annotations
 import glob
 import os
 import sqlite3
+import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from profile_harness_metrics.common import (
     UsageRow,
@@ -29,45 +31,14 @@ from profile_harness_metrics.common import (
     utc_hour,
 )
 from profile_harness_metrics.intervals import collapse_usage_rows, parse_ts_ms
+from profile_harness_metrics.opencode_v2_cursor import V2Cursors, initial_v2_cursors, row_anchor
 
+V2_SETTLE_MS = 2 * 3600 * 1000
+V2_CHUNK_ROWS = 5000
 
-def _archive_segments(directory: Path) -> list[Path]:
-    pattern = str(directory / "opencode-archive-[0-9][0-9][0-9][0-9]-[0-1][0-9].db")
-    candidates = [directory / "opencode-archive.db"]
-    candidates.extend(Path(item) for item in sorted(glob.glob(pattern)))
-    return [item for item in candidates if is_regular_file(item)]
-
-
-def _resolve_v2_data_dir(home: Path) -> Path:
-    v2_data_raw = os.environ.get("AIDEVOPS_OPENCODE_V2_DATA_HOME", "").strip()
-    if v2_data_raw:
-        cand = Path(v2_data_raw).expanduser()
-        if path_within(cand, home):
-            return cand
-    v2_root_raw = os.environ.get("AIDEVOPS_OPENCODE_V2_ROOT", "").strip()
-    if v2_root_raw:
-        cand = Path(v2_root_raw).expanduser() / "data"
-        if path_within(cand, home):
-            return cand
-    return home / ".aidevops" / "runtimes" / "opencode-v2" / "data"
-
-
-def discover_opencode_v2_dbs(home: Path) -> list[Path]:
-    """Return active + archive SQLite DB paths for the isolated OpenCode 2 runtime."""
-    explicit = os.environ.get("PROFILE_HARNESS_OPENCODE_V2_DB", "").strip()
-    if explicit:
-        cand = Path(explicit).expanduser()
-        return [cand] if is_regular_file(cand) else []
-
-    oc_dir = _resolve_v2_data_dir(home) / "opencode"
-    primary = oc_dir / "opencode.db"
-    found: list[Path] = [primary] if is_regular_file(primary) else []
-    found.extend(_archive_segments(oc_dir))
-    return found
-
-
-_V2_MSG_SQL = """
+_V2_MSG_CHUNK_SQL = """
 SELECT
+    rowid,
     session_id,
     time_created,
     COALESCE(json_extract(data, '$.model.id'), json_extract(data, '$.modelID')) AS model,
@@ -83,8 +54,63 @@ SELECT
         ELSE NULL
     END AS duration_ms
 FROM session_message
-WHERE type = 'assistant'
+WHERE rowid > ? AND rowid <= ? AND type = 'assistant'
+ORDER BY rowid
 """
+
+
+@dataclass(frozen=True)
+class V2SyncOptions:
+    """Bounded incremental scan parameters for OpenCode 2 SQLite reads."""
+
+    now_ms: int | None = None
+    chunk_rows: int = V2_CHUNK_ROWS
+    deadline: float | None = None
+
+
+@dataclass(frozen=True)
+class V2SyncChunk:
+    """One committed incremental slice from an OpenCode 2 SQLite DB."""
+
+    settled_usage: list[UsageRow]
+    known_sids: set[str]
+    msg_rowid: int
+    sess_rowid: int
+    reset: bool
+    pending_usage: list[UsageRow] | None
+    reached_head: bool
+    msg_anchor_rowid: int = 0
+    msg_anchor_id: str = ""
+    msg_min_rowid: int = 0
+    sess_anchor_id: str = ""
+
+
+def _archive_segments(directory: Path) -> list[Path]:
+    pattern = str(directory / "opencode-archive-[0-9][0-9][0-9][0-9]-[0-1][0-9].db")
+    candidates = [directory / "opencode-archive.db"]
+    candidates.extend(Path(item) for item in sorted(glob.glob(pattern)))
+    return [item for item in candidates if is_regular_file(item)]
+
+
+def _resolve_v2_data_dir(home: Path) -> Path:
+    for var_name, suffix in (("AIDEVOPS_OPENCODE_V2_DATA_HOME", ""), ("AIDEVOPS_OPENCODE_V2_ROOT", "data")):
+        raw = os.environ.get(var_name, "").strip()
+        if raw and path_within(cand := Path(raw).expanduser() / suffix, home):
+            return cand
+    return home / ".aidevops" / "runtimes" / "opencode-v2" / "data"
+
+
+def discover_opencode_v2_dbs(home: Path) -> list[Path]:
+    """Return active + archive SQLite DB paths for the isolated OpenCode 2 runtime."""
+    explicit = os.environ.get("PROFILE_HARNESS_OPENCODE_V2_DB", "").strip()
+    if explicit:
+        cand = Path(explicit).expanduser()
+        return [cand] if is_regular_file(cand) else []
+    oc_dir = _resolve_v2_data_dir(home) / "opencode"
+    primary = oc_dir / "opencode.db"
+    found: list[Path] = [primary] if is_regular_file(primary) else []
+    found.extend(_archive_segments(oc_dir))
+    return found
 
 
 def _v2_usage_row_from_record(rec: tuple[Any, ...], session_ids: set[str]) -> UsageRow | None:
@@ -112,29 +138,142 @@ def _v2_usage_row_from_record(rec: tuple[Any, ...], session_ids: set[str]) -> Us
     )
 
 
-def _read_v2_session_ids(conn: sqlite3.Connection, tables: set[str]) -> set[str]:
-    if "session_v2" not in tables:
+def _read_v2_session_ids_range(conn: sqlite3.Connection, tables: set[str], lo: int, hi: int) -> set[str]:
+    if "session_v2" not in tables or hi <= lo:
         return set()
-    return {str(sid) for (sid,) in conn.execute("SELECT id FROM session_v2") if sid}
+    return {
+        str(sid)
+        for (sid,) in conn.execute("SELECT id FROM session_v2 WHERE rowid > ? AND rowid <= ?", (lo, hi))
+        if sid
+    }
+
+
+def _split_chunk_rows(
+    records: list[tuple[Any, ...]], hi: int, settled_rowid: int, cutoff_ms: int, hit_unsettled: bool,
+) -> tuple[list[UsageRow], list[UsageRow], set[str], int, bool]:
+    settled_rows: list[UsageRow] = []
+    pending_rows: list[UsageRow] = []
+    sids: set[str] = set()
+    new_settled, unsettled = settled_rowid, hit_unsettled
+    for rec in records:
+        ts_ms = parse_ts_ms(rec[2])
+        if not unsettled and ts_ms >= cutoff_ms > 0:
+            unsettled = True
+            new_settled = max(settled_rowid, int(rec[0]) - 1)
+        row = _v2_usage_row_from_record(rec[1:], sids)
+        if row is not None:
+            (pending_rows if unsettled else settled_rows).append(row)
+    return settled_rows, pending_rows, sids, (new_settled if unsettled else max(settled_rowid, hi)), unsettled
+
+
+def _drain_v2_chunks(
+    conn: sqlite3.Connection,
+    tables: set[str],
+    cursors: V2Cursors,
+    scan_cfg: tuple[int, int, str],
+    ctx: tuple[set[str], float | None, Callable[[V2SyncChunk], None]],
+) -> bool:
+    cutoff_ms, chunk_rows, sess_anchor_id = scan_cfg
+    carry_sids, deadline, on_chunk = ctx
+    cursor = settled_rowid = cursors.prev_msg
+    reset_next = cursors.need_reset
+    hit_unsettled = False
+    pending_all: list[UsageRow] = []
+    pending_sids: set[str] = set()
+    while cursor < cursors.max_msg:
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
+        hi = min(cursors.max_msg, cursor + chunk_rows)
+        records = conn.execute(_V2_MSG_CHUNK_SQL, (cursor, hi)).fetchall()
+        settled, pending, sids, settled_rowid, hit_unsettled = _split_chunk_rows(
+            records, hi, settled_rowid, cutoff_ms, hit_unsettled,
+        )
+        pending_all.extend(pending)
+        pending_sids.update(sids)
+        is_final = hi >= cursors.max_msg
+        if is_final or reset_next or settled or not hit_unsettled:
+            anchor_rowid, anchor_id = row_anchor(conn, tables, "session_message", settled_rowid)
+            on_chunk(
+                V2SyncChunk(
+                    collapse_usage_rows(settled),
+                    pending_sids | carry_sids,
+                    settled_rowid,
+                    cursors.max_sess,
+                    reset_next,
+                    collapse_usage_rows(pending_all) if is_final else None,
+                    is_final,
+                    msg_anchor_rowid=anchor_rowid,
+                    msg_anchor_id=anchor_id,
+                    msg_min_rowid=cursors.min_msg,
+                    sess_anchor_id=sess_anchor_id,
+                )
+            )
+            reset_next = False
+            carry_sids = set()
+            pending_sids = set()
+        cursor = hi
+    return True
+
+
+def sync_opencode_v2_db(
+    db_path: Path,
+    state: dict[str, Any],
+    on_chunk: Callable[[V2SyncChunk], None],
+    options: V2SyncOptions | None = None,
+) -> bool:
+    """Incrementally read new ``rowid`` slices from one OpenCode 2 SQLite DB."""
+    conn = readonly_sqlite(db_path, timeout=3.0)
+    if conn is None:
+        return False
+    opts = options or V2SyncOptions()
+    eff_now = int(time.time() * 1000) if opts.now_ms is None else opts.now_ms
+    try:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        cursors = initial_v2_cursors(conn, tables, state)
+        new_sids = _read_v2_session_ids_range(conn, tables, cursors.prev_sess, cursors.max_sess)
+        _, sess_anchor_id = row_anchor(conn, tables, "session_v2", cursors.max_sess)
+        if "session_message" not in tables or cursors.prev_msg >= cursors.max_msg:
+            anchor_rowid, anchor_id = row_anchor(conn, tables, "session_message", cursors.prev_msg)
+            on_chunk(
+                V2SyncChunk(
+                    [],
+                    new_sids,
+                    cursors.prev_msg,
+                    cursors.max_sess,
+                    cursors.need_reset,
+                    [],
+                    True,
+                    msg_anchor_rowid=anchor_rowid,
+                    msg_anchor_id=anchor_id,
+                    msg_min_rowid=cursors.min_msg,
+                    sess_anchor_id=sess_anchor_id,
+                )
+            )
+            return True
+        return _drain_v2_chunks(
+            conn,
+            tables,
+            cursors,
+            (eff_now - V2_SETTLE_MS, max(1, opts.chunk_rows), sess_anchor_id),
+            (new_sids, opts.deadline, on_chunk),
+        )
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
 
 
 def parse_opencode_v2_db(db_path: Path) -> tuple[list[UsageRow], set[str]]:
     """Return ``(usage_rows, all_v2_session_ids)`` from one OpenCode 2 SQLite DB."""
-    conn = readonly_sqlite(db_path, timeout=3.0)
-    if conn is None:
+    rows: list[UsageRow] = []
+    sids: set[str] = set()
+
+    def _collect(chunk: V2SyncChunk) -> None:
+        rows.extend(chunk.settled_usage)
+        if chunk.pending_usage:
+            rows.extend(chunk.pending_usage)
+        sids.update(chunk.known_sids)
+
+    if not sync_opencode_v2_db(db_path, {}, _collect):
         return [], set()
-    try:
-        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        session_ids = _read_v2_session_ids(conn, tables)
-        if "session_message" not in tables:
-            return [], session_ids
-        usage_rows: list[UsageRow] = []
-        for rec in conn.execute(_V2_MSG_SQL):
-            row = _v2_usage_row_from_record(rec, session_ids)
-            if row is not None:
-                usage_rows.append(row)
-        return collapse_usage_rows(usage_rows), session_ids
-    except sqlite3.Error:
-        return [], set()
-    finally:
-        conn.close()
+    return collapse_usage_rows(rows), sids
