@@ -174,11 +174,12 @@ wait "$first_pid" || first_rc=$?
 wait "$second_pid" || second_rc=$?
 rows=$(awk -F'\t' -v seg="${failure_segment##*/}" '$1 == seg { n++ } END { print n+0 }' "$manifest")
 recorded=$(awk -F'\t' -v seg="${failure_segment##*/}" '$1 == seg { print $4 }' "$manifest")
-actual=$(_opencode_archive_sha256 "$failure_segment")
-if ((first_rc == 0 && second_rc == 0 && rows == 1)) && [[ "$recorded" == "$actual" ]]; then
+actual_rc=0
+actual=$(_opencode_archive_sha256 "$failure_segment") || actual_rc=$?
+if ((first_rc == 0 && second_rc == 0 && rows == 1 && actual_rc == 0)) && [[ "$recorded" == "$actual" ]]; then
 	_pass "concurrent seals publish one matching digest after failed attempts"
 else
-	_fail "concurrent seals: writer exits=$first_rc,$second_rc rows=$rows recorded=$recorded actual=$actual"
+	_fail "concurrent seals: writer exits=$first_rc,$second_rc rows=$rows recorded=$recorded actual=$actual digest_rc=$actual_rc"
 fi
 
 # A split family with stale legacy copies and a duplicate child. Use the real
