@@ -158,16 +158,27 @@ else
 	_fail "manifest publication failure left untracked sealed state"
 fi
 
-opencode_archive_seal_segment "$failure_segment" "$LEGACY" &
+# Run the subshell-bodied sealer in the foreground of each independent
+# writer. Its EXIT cleanup belongs to that invocation, not the test shell.
+# The positional arguments expand only in the child shell.
+# shellcheck disable=SC2016
+seal_writer=("$BASH" -euo pipefail -c 'source "$1" && opencode_archive_seal_segment "$2" "$3"' seal "$LIB" "$failure_segment" "$LEGACY")
+"${seal_writer[@]}" &
 first_pid=$!
-opencode_archive_seal_segment "$failure_segment" "$LEGACY" &
+"${seal_writer[@]}" &
 second_pid=$!
-if wait "$first_pid" && wait "$second_pid" &&
-	[[ "$(awk -F'\t' '$1 == "opencode-archive-2026-07.db" { n++ } END { print n }' "$manifest")" == 1 ]] &&
-	[[ "$(awk -F'\t' '$1 == "opencode-archive-2026-07.db" { print $4 }' "$manifest")" == "$(_opencode_archive_sha256 "$failure_segment")" ]]; then
+# Always reap both writers before inspecting or removing shared state.
+first_rc=0
+second_rc=0
+wait "$first_pid" || first_rc=$?
+wait "$second_pid" || second_rc=$?
+rows=$(awk -F'\t' -v seg="${failure_segment##*/}" '$1 == seg { n++ } END { print n+0 }' "$manifest")
+recorded=$(awk -F'\t' -v seg="${failure_segment##*/}" '$1 == seg { print $4 }' "$manifest")
+actual=$(_opencode_archive_sha256 "$failure_segment")
+if ((first_rc == 0 && second_rc == 0 && rows == 1)) && [[ "$recorded" == "$actual" ]]; then
 	_pass "concurrent seals publish one matching digest after failed attempts"
 else
-	_fail "concurrent seals corrupted or duplicated completion"
+	_fail "concurrent seals: writer exits=$first_rc,$second_rc rows=$rows recorded=$recorded actual=$actual"
 fi
 
 # A split family with stale legacy copies and a duplicate child. Use the real
