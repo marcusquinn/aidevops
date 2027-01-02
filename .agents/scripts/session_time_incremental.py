@@ -47,7 +47,9 @@ from session_time_incremental_obs import collect_observability_incremental
 from session_time_state import Scan, file_meta, load_state, save_state
 
 try:
-    from profile_harness_metrics import merge_external_incremental as _merge_external_incremental
+    from profile_harness_metrics import (
+        merge_external_incremental_with_status as _merge_external_incremental,
+    )
 except ImportError:
     _merge_external_incremental = None
 
@@ -272,11 +274,13 @@ def collect_incremental(home, db_path, state_file, since, now):
     rows, session_ok, sessions_done, skipped = collect_sessions_incremental(home, db_path, state, scan)
     obs_rows, obs_ok, obs_done, obs_skipped = collect_observability_incremental(home, state, scan)
     save_now()
-    ext_ok = (
+    ext_ok, ext_done = (
         _merge_external_incremental(home, db_path, state_file, rows, since)
         if _merge_external_incremental is not None
-        else False
+        else (False, True)
     )
+    if not ext_done:
+        scan.incomplete_sources.append("external-harnesses")
     return {
         "sessions": {"": rows},
         "session_ok": {"": session_ok or ext_ok},
@@ -284,7 +288,7 @@ def collect_incremental(home, db_path, state_file, since, now):
         "obs_rows": {"": obs_rows},
         "obs_ok": obs_ok,
         "obs_skipped": {"": obs_skipped},
-        "complete": sessions_done and obs_done,
+        "complete": sessions_done and obs_done and ext_done,
         "incomplete_sources": scan.incomplete_sources,
         # Transient read errors stay incomplete and retry; an unreadable
         # schema never resolves by waiting, so it reports unavailable.

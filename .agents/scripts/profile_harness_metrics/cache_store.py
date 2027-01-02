@@ -4,12 +4,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import sqlite3
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from profile_harness_metrics.common import ParsedSource, UsageRow, is_regular_file
 from profile_harness_metrics.opencode_v2 import V2SyncChunk
@@ -152,6 +155,38 @@ def v2_is_current(prev: ExistingEntry | None, sig: tuple[int, int]) -> bool:
     if prev is None or prev.sig != sig:
         return False
     return prev.extra.get("v2_inc") == 1 and prev.extra.get("v2_complete") is True
+
+
+def _acquire_flock(fd: int, deadline: float | None) -> bool:
+    if deadline is None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return True
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.05, remaining))
+
+
+@contextlib.contextmanager
+def cache_write_lock(cache_db: Path, deadline: float | None) -> Iterator[bool]:
+    """Serialize multi-process writes to ``cache_db`` via a sidecar flock."""
+    lock_path = Path(f"{cache_db}.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    locked = False
+    try:
+        locked = _acquire_flock(fd, deadline)
+        yield locked
+    finally:
+        if locked:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
 
 
 def default_cache_db(home: Path, obs_db: Path | None = None) -> Path:
@@ -308,13 +343,27 @@ def prune_stale_sources(
     return bool(stale)
 
 
+def _load_source_extra(conn: sqlite3.Connection, key: str) -> dict[str, Any]:
+    row = conn.execute("SELECT extra_json FROM source_files WHERE source_path = ?", (key,)).fetchone()
+    return parse_extra_json(row[0]) if row else {}
+
+
+def _has_pending_rows(conn: sqlite3.Connection, key: str) -> bool:
+    row = conn.execute(
+        "SELECT EXISTS(SELECT 1 FROM harness_usage_pending WHERE source_path = ? LIMIT 1)", (key,),
+    ).fetchone()
+    return bool(row and row[0])
+
+
 def apply_v2_chunk(
     conn: sqlite3.Connection,
     key: str,
     sig: tuple[int, int],
     chunk: V2SyncChunk,
-    was_bootstrapped: bool,
 ) -> None:
+    prev_extra = {} if chunk.reset else _load_source_extra(conn, key)
+    prev_bootstrapped = bool(prev_extra.get("v2_bootstrapped"))
+    prev_pending_dirty = bool(prev_extra.get("v2_pending_dirty"))
     if chunk.reset:
         _clear_source_rows(conn, key)
     _accumulate_usage_rows(conn, key, chunk.settled_usage)
@@ -326,13 +375,21 @@ def apply_v2_chunk(
     if chunk.reached_head:
         conn.execute("DELETE FROM harness_usage_pending WHERE source_path = ?", (key,))
         _insert_usage_rows(conn, "harness_usage_pending", key, chunk.pending_usage or [])
+        pending_dirty = False
+    else:
+        pending_dirty = prev_pending_dirty or (bool(chunk.settled_usage) and _has_pending_rows(conn, key))
     extra = json.dumps(
         {
             "v2_inc": 1,
             "msg_rowid": chunk.msg_rowid,
+            "msg_anchor_rowid": chunk.msg_anchor_rowid,
+            "msg_anchor_id": chunk.msg_anchor_id,
+            "msg_min_rowid": chunk.msg_min_rowid,
             "sess_rowid": chunk.sess_rowid,
+            "sess_anchor_id": chunk.sess_anchor_id,
             "v2_complete": chunk.reached_head,
-            "v2_bootstrapped": chunk.reached_head or (was_bootstrapped and not chunk.reset),
+            "v2_bootstrapped": chunk.reached_head or prev_bootstrapped,
+            "v2_pending_dirty": pending_dirty,
         },
         separators=(",", ":"),
     )
@@ -345,15 +402,24 @@ def apply_v2_chunk(
     conn.commit()
 
 
-def is_cache_bootstrapped(conn: sqlite3.Connection, *, check_v2: bool) -> bool:
+def _v2_entry_usable(extra: dict[str, Any]) -> bool:
+    if extra.get("v2_inc") != 1:
+        return True
+    return bool(extra.get("v2_bootstrapped")) and not bool(extra.get("v2_pending_dirty"))
+
+
+def is_cache_bootstrapped(
+    conn: sqlite3.Connection, *, required_v2_keys: set[str] | None = None,
+) -> bool:
     row = conn.execute("SELECT value FROM cache_meta WHERE key = 'bootstrapped'").fetchone()
     if not row or str(row[0]) != "1":
         return False
-    if not check_v2:
+    if required_v2_keys is None:
         return True
-    rows = conn.execute("SELECT extra_json FROM source_files WHERE harness = 'opencode-v2'").fetchall()
-    return all(
-        not (extra.get("v2_inc") == 1 and not extra.get("v2_bootstrapped"))
-        for (extra_json,) in rows
-        for extra in (parse_extra_json(extra_json),)
-    )
+    v2_rows = {
+        str(path): parse_extra_json(extra_json)
+        for path, extra_json in conn.execute(
+            "SELECT source_path, extra_json FROM source_files WHERE harness = 'opencode-v2'"
+        ).fetchall()
+    }
+    return all(key in v2_rows and _v2_entry_usable(v2_rows[key]) for key in required_v2_keys)

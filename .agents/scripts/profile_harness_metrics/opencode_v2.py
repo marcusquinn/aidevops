@@ -31,6 +31,7 @@ from profile_harness_metrics.common import (
     utc_hour,
 )
 from profile_harness_metrics.intervals import collapse_usage_rows, parse_ts_ms
+from profile_harness_metrics.opencode_v2_cursor import V2Cursors, initial_v2_cursors, row_anchor
 
 V2_SETTLE_MS = 2 * 3600 * 1000
 V2_CHUNK_ROWS = 5000
@@ -78,12 +79,10 @@ class V2SyncChunk:
     reset: bool
     pending_usage: list[UsageRow] | None
     reached_head: bool
-
-
-_MAX_ROWID_SQL: dict[str, str] = {
-    "session_message": "SELECT COALESCE(MAX(rowid), 0) FROM session_message",
-    "session_v2": "SELECT COALESCE(MAX(rowid), 0) FROM session_v2",
-}
+    msg_anchor_rowid: int = 0
+    msg_anchor_id: str = ""
+    msg_min_rowid: int = 0
+    sess_anchor_id: str = ""
 
 
 def _archive_segments(directory: Path) -> list[Path]:
@@ -139,13 +138,6 @@ def _v2_usage_row_from_record(rec: tuple[Any, ...], session_ids: set[str]) -> Us
     )
 
 
-def _max_rowid(conn: sqlite3.Connection, tables: set[str], table: str) -> int:
-    if table not in tables:
-        return 0
-    row = conn.execute(_MAX_ROWID_SQL[table]).fetchone()
-    return int(row[0] or 0) if row else 0
-
-
 def _read_v2_session_ids_range(conn: sqlite3.Connection, tables: set[str], lo: int, hi: int) -> set[str]:
     if "session_v2" not in tables or hi <= lo:
         return set()
@@ -174,48 +166,46 @@ def _split_chunk_rows(
     return settled_rows, pending_rows, sids, (new_settled if unsettled else max(settled_rowid, hi)), unsettled
 
 
-def _initial_v2_cursors(
-    conn: sqlite3.Connection, tables: set[str], state: dict[str, Any],
-) -> tuple[int, int, int, int, bool]:
-    max_msg = _max_rowid(conn, tables, "session_message")
-    max_sess = _max_rowid(conn, tables, "session_v2")
-    prev_msg, prev_sess = int(state.get("msg_rowid") or 0), int(state.get("sess_rowid") or 0)
-    need_reset = (not bool(state.get("v2_inc"))) or max_msg < prev_msg or max_sess < prev_sess
-    return (0, 0, max_msg, max_sess, True) if need_reset else (prev_msg, prev_sess, max_msg, max_sess, False)
-
-
 def _drain_v2_chunks(
     conn: sqlite3.Connection,
-    bounds: tuple[int, int, int, int, int],
-    ctx: tuple[set[str], bool, float | None, Callable[[V2SyncChunk], None]],
+    tables: set[str],
+    cursors: V2Cursors,
+    scan_cfg: tuple[int, int, str],
+    ctx: tuple[set[str], float | None, Callable[[V2SyncChunk], None]],
 ) -> bool:
-    prev_msg, max_msg, max_sess, cutoff_ms, chunk_rows = bounds
-    carry_sids, reset_next, deadline, on_chunk = ctx
-    cursor = settled_rowid = prev_msg
+    cutoff_ms, chunk_rows, sess_anchor_id = scan_cfg
+    carry_sids, deadline, on_chunk = ctx
+    cursor = settled_rowid = cursors.prev_msg
+    reset_next = cursors.need_reset
     hit_unsettled = False
     pending_all: list[UsageRow] = []
     pending_sids: set[str] = set()
-    while cursor < max_msg:
+    while cursor < cursors.max_msg:
         if deadline is not None and time.monotonic() >= deadline:
             return False
-        hi = min(max_msg, cursor + chunk_rows)
+        hi = min(cursors.max_msg, cursor + chunk_rows)
         records = conn.execute(_V2_MSG_CHUNK_SQL, (cursor, hi)).fetchall()
         settled, pending, sids, settled_rowid, hit_unsettled = _split_chunk_rows(
             records, hi, settled_rowid, cutoff_ms, hit_unsettled,
         )
         pending_all.extend(pending)
         pending_sids.update(sids)
-        is_final = hi >= max_msg
+        is_final = hi >= cursors.max_msg
         if is_final or reset_next or settled or not hit_unsettled:
+            anchor_rowid, anchor_id = row_anchor(conn, tables, "session_message", settled_rowid)
             on_chunk(
                 V2SyncChunk(
                     collapse_usage_rows(settled),
                     pending_sids | carry_sids,
                     settled_rowid,
-                    max_sess,
+                    cursors.max_sess,
                     reset_next,
                     collapse_usage_rows(pending_all) if is_final else None,
                     is_final,
+                    msg_anchor_rowid=anchor_rowid,
+                    msg_anchor_id=anchor_id,
+                    msg_min_rowid=cursors.min_msg,
+                    sess_anchor_id=sess_anchor_id,
                 )
             )
             reset_next = False
@@ -239,15 +229,33 @@ def sync_opencode_v2_db(
     eff_now = int(time.time() * 1000) if opts.now_ms is None else opts.now_ms
     try:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        prev_msg, prev_sess, max_msg, max_sess, need_reset = _initial_v2_cursors(conn, tables, state)
-        new_sids = _read_v2_session_ids_range(conn, tables, prev_sess, max_sess)
-        if "session_message" not in tables or prev_msg >= max_msg:
-            on_chunk(V2SyncChunk([], new_sids, prev_msg, max_sess, need_reset, [], True))
+        cursors = initial_v2_cursors(conn, tables, state)
+        new_sids = _read_v2_session_ids_range(conn, tables, cursors.prev_sess, cursors.max_sess)
+        _, sess_anchor_id = row_anchor(conn, tables, "session_v2", cursors.max_sess)
+        if "session_message" not in tables or cursors.prev_msg >= cursors.max_msg:
+            anchor_rowid, anchor_id = row_anchor(conn, tables, "session_message", cursors.prev_msg)
+            on_chunk(
+                V2SyncChunk(
+                    [],
+                    new_sids,
+                    cursors.prev_msg,
+                    cursors.max_sess,
+                    cursors.need_reset,
+                    [],
+                    True,
+                    msg_anchor_rowid=anchor_rowid,
+                    msg_anchor_id=anchor_id,
+                    msg_min_rowid=cursors.min_msg,
+                    sess_anchor_id=sess_anchor_id,
+                )
+            )
             return True
         return _drain_v2_chunks(
             conn,
-            (prev_msg, max_msg, max_sess, eff_now - V2_SETTLE_MS, max(1, opts.chunk_rows)),
-            (new_sids, need_reset, opts.deadline, on_chunk),
+            tables,
+            cursors,
+            (eff_now - V2_SETTLE_MS, max(1, opts.chunk_rows), sess_anchor_id),
+            (new_sids, opts.deadline, on_chunk),
         )
     except sqlite3.Error:
         return False

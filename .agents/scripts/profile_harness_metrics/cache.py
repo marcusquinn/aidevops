@@ -28,6 +28,7 @@ from profile_harness_metrics.cache_store import (
     ExistingEntry,
     SourceRecord,
     apply_v2_chunk,
+    cache_write_lock,
     default_cache_db,
     is_cache_bootstrapped,
     load_existing_sources,
@@ -167,11 +168,10 @@ def _sync_opencode_v2_sources(
             all_done = False
             continue
         state = prev.extra if prev is not None else {}
-        was_bootstrapped = bool(state.get("v2_bootstrapped"))
         done = opencode_v2.sync_opencode_v2_db(
             db_path,
             state,
-            lambda chunk, k=key, s=sig, b=was_bootstrapped: apply_v2_chunk(conn, k, s, chunk, b),
+            lambda chunk, k=key, s=sig: apply_v2_chunk(conn, k, s, chunk),
             options=options,
         )
         all_done = all_done and done
@@ -190,21 +190,34 @@ def refresh_cache_with_status(
     file_sources, v2_dbs = _discover_sources(home, include_opencode_v2=include_opencode_v2)
     if not file_sources and not v2_dbs and not cache_db.is_file():
         return None, CACHE_STATUS_COMPLETE
-    try:
-        conn = open_cache(cache_db)
-    except (OSError, sqlite3.Error):
-        return None, CACHE_STATUS_ERROR
-    existing = load_existing_sources(conn)
-    live_keys, files_done = _sync_file_sources(conn, file_sources, existing, deadline)
-    v2_keys, v2_done = _sync_opencode_v2_sources(conn, v2_dbs, existing, deadline)
-    live_keys.update(v2_keys)
-    if files_done and v2_done:
-        prune_stale_sources(conn, existing, live_keys, include_opencode_v2=include_opencode_v2)
-        conn.execute("INSERT OR REPLACE INTO cache_meta (key, value) VALUES ('bootstrapped', '1')")
-        conn.commit()
-        return conn, CACHE_STATUS_COMPLETE
-    status = CACHE_STATUS_LAGGING if is_cache_bootstrapped(conn, check_v2=include_opencode_v2) else CACHE_STATUS_INCOMPLETE
-    return conn, status
+    required_v2 = {str(p) for p in v2_dbs} if include_opencode_v2 else None
+    with cache_write_lock(cache_db, deadline) as locked:
+        try:
+            conn = open_cache(cache_db)
+        except (OSError, sqlite3.Error):
+            return None, CACHE_STATUS_ERROR
+        if not locked:
+            status = (
+                CACHE_STATUS_LAGGING
+                if is_cache_bootstrapped(conn, required_v2_keys=required_v2)
+                else CACHE_STATUS_INCOMPLETE
+            )
+            return conn, status
+        existing = load_existing_sources(conn)
+        live_keys, files_done = _sync_file_sources(conn, file_sources, existing, deadline)
+        v2_keys, v2_done = _sync_opencode_v2_sources(conn, v2_dbs, existing, deadline)
+        live_keys.update(v2_keys)
+        if files_done and v2_done:
+            prune_stale_sources(conn, existing, live_keys, include_opencode_v2=include_opencode_v2)
+            conn.execute("INSERT OR REPLACE INTO cache_meta (key, value) VALUES ('bootstrapped', '1')")
+            conn.commit()
+            return conn, CACHE_STATUS_COMPLETE
+        status = (
+            CACHE_STATUS_LAGGING
+            if is_cache_bootstrapped(conn, required_v2_keys=required_v2)
+            else CACHE_STATUS_INCOMPLETE
+        )
+        return conn, status
 
 
 def refresh_cache(

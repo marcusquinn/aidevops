@@ -1120,6 +1120,56 @@ test_profile_model_bundle_merges_multi_harness_fixtures() {
 	return 0
 }
 
+_assert_opencode_ub_timeout_skips_full_scan() {
+	local test_name="$1"
+	local oc_ub_db="${TEST_DIR}/opencode-ub-test.db"
+	sqlite3 "$oc_ub_db" <<'SQL'
+CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+INSERT INTO message VALUES ('m1', 's1', 1775000000000, '{"role":"assistant","modelID":"claude-sonnet-4-6","tokens":{"input":10,"output":5}}');
+SQL
+	local scan_marker="${TEST_DIR}/full-scan-after-ub-timeout"
+	local ctrl_marker="${TEST_DIR}/full-scan-control"
+	(
+		unset _PROFILE_README_DATA_LIB_LOADED
+		# shellcheck source=../profile-readme-data-lib.sh
+		source "$SOURCE_DATA_LIB"
+		OPENCODE_DB_FILE="$oc_ub_db"
+		OPENCODE_ARCHIVE_DB_FILE="${TEST_DIR}/missing.db"
+		_opencode_message_row_upper_bound() {
+			printf '500\n'
+			return 0
+		}
+		_profile_sqlite_read() {
+			printf 'called\n' >>"$ctrl_marker"
+			return 0
+		}
+		_get_model_usage_from_opencode 100 2>/dev/null
+	) >/dev/null
+	if [[ ! -e "$ctrl_marker" ]]; then
+		print_result "$test_name" 1 "control OpenCode fixture did not reach full scan"
+		return 1
+	fi
+	local ub_out=""
+	ub_out=$(
+		unset _PROFILE_README_DATA_LIB_LOADED
+		# shellcheck source=../profile-readme-data-lib.sh
+		source "$SOURCE_DATA_LIB"
+		OPENCODE_DB_FILE="$oc_ub_db"
+		OPENCODE_ARCHIVE_DB_FILE="${TEST_DIR}/missing.db"
+		_opencode_message_row_upper_bound() { return 2; }
+		_profile_sqlite_read() {
+			printf 'called\n' >>"$scan_marker"
+			return 0
+		}
+		_get_model_usage_from_opencode 100 2>/dev/null
+	)
+	if [[ -n "$ub_out" || -e "$scan_marker" ]]; then
+		print_result "$test_name" 1 "upper-bound timeout still triggered full OpenCode scan"
+		return 1
+	fi
+	return 0
+}
+
 test_multi_harness_failure_preserves_published_google_models() {
 	local test_name="multi-harness failure keeps published Google models and AI Harness Usage instead of clobbering"
 	TEST_DIR=$(make_canonical_temp_dir) || return 1
@@ -1186,26 +1236,7 @@ EOF
 		print_result "$test_name" 1 "expected fail-closed warning missing: $(cat "$err_file")"
 		return 0
 	fi
-	# Verify upper-bound timeout (rc=2) skips the full OpenCode scan when obs dominates.
-	local scan_marker="${TEST_DIR}/full-scan-after-ub-timeout"
-	local ub_out=""
-	ub_out=$(
-		unset _PROFILE_README_DATA_LIB_LOADED
-		# shellcheck source=../profile-readme-data-lib.sh
-		source "$SOURCE_DATA_LIB"
-		OPENCODE_DB_FILE="${obs_dir}/llm-requests.db"
-		OPENCODE_ARCHIVE_DB_FILE="${TEST_DIR}/missing.db"
-		_opencode_message_row_upper_bound() { return 2; }
-		_profile_sqlite_read() {
-			printf 'called\n' >>"$scan_marker"
-			return 0
-		}
-		_get_model_usage_from_opencode 100 2>/dev/null
-	)
-	if [[ -n "$ub_out" || -e "$scan_marker" ]]; then
-		print_result "$test_name" 1 "upper-bound timeout still triggered full OpenCode scan"
-		return 0
-	fi
+	_assert_opencode_ub_timeout_skips_full_scan "$test_name" || return 0
 	print_result "$test_name" 0
 	return 0
 }

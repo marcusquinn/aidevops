@@ -718,6 +718,188 @@ class TestAllHarnessCollectors(unittest.TestCase):
         self.assertEqual(m_third["gpt-5.4"]["requests"], 3)
         self.assertEqual(m_third["gpt-5.4"]["input_tokens"], 180)
 
+        # Restored session receives a new live message while archive copy remains: keep live superset.
+        with contextlib.closing(sqlite3.connect(v2_db)) as conn:
+            conn.execute(
+                "INSERT INTO session_message VALUES (?, ?, 'assistant', ?, ?)",
+                (
+                    "m-old-restored-2",
+                    "v2-old",
+                    live_ms + 9000,
+                    json.dumps({
+                        "model": {"id": "gpt-5.4"},
+                        "tokens": {"input": 25, "output": 5, "cache": {"read": 0, "write": 0}},
+                        "time": {"created": live_ms + 9000, "completed": live_ms + 10000},
+                    }),
+                ),
+            )
+            conn.commit()
+        os.utime(v2_db, (time.time() + 4, time.time() + 4))
+        fourth = collect_combined_usage(self.home, obs_rollup_db=None, cache_db=cache_db, now_utc=dt.datetime.now(UTC))
+        m_fourth = {r["model"]: r for r in fourth["all"]}
+        self.assertEqual(m_fourth["gpt-5.4"]["requests"], 4)
+        self.assertEqual(m_fourth["gpt-5.4"]["input_tokens"], 205)
+
+        # Empty live table and insert MORE rows reusing rowids (max_msg >= prev_msg): boundary ID mismatch resets.
+        with contextlib.closing(sqlite3.connect(v2_db)) as conn:
+            conn.execute("DELETE FROM session_message")
+            for idx in range(5):
+                conn.execute(
+                    "INSERT INTO session_message VALUES (?, ?, 'assistant', ?, ?)",
+                    (
+                        f"m-reused-{idx}",
+                        f"v2-new-{idx}",
+                        settled_ms + idx * 1000,
+                        json.dumps({
+                            "model": {"id": "gpt-5.4"},
+                            "tokens": {"input": 40, "output": 10, "cache": {"read": 0, "write": 0}},
+                        }),
+                    ),
+                )
+            conn.commit()
+        os.utime(v2_db, (time.time() + 6, time.time() + 6))
+        fifth = collect_combined_usage(self.home, obs_rollup_db=None, cache_db=cache_db, now_utc=dt.datetime.now(UTC))
+        m_fifth = {r["model"]: r for r in fifth["all"]}
+        # 1 archived (v2-old) + 5 newly inserted rows in live (not skipped by rowid reuse).
+        self.assertEqual(m_fifth["gpt-5.4"]["requests"], 6)
+        self.assertEqual(m_fifth["gpt-5.4"]["input_tokens"], 300)
+
+    def test_v2_promotion_reset_lock_and_external_completeness_guards(self) -> None:
+        import fcntl
+
+        from profile_harness_metrics import (
+            UsageQueryOptions,
+            collect_combined_usage_with_options,
+            opencode_v2 as v2_mod,
+        )
+
+        self._seed_antigravity_and_agy()
+        v2_dir = self.home / ".aidevops/runtimes/opencode-v2/data/opencode"
+        v2_db = v2_dir / "opencode.db"
+        base_now_ms = int(time.time() * 1000)
+        unsettled_ms = base_now_ms - 60_000
+
+        # 1. Session-only bootstrap must NOT certify usage cache before OpenCode v2 is synced.
+        rows = [
+            (
+                f"m-p-{i}",
+                "v2-promo",
+                "assistant",
+                unsettled_ms + i,
+                json.dumps({"model": {"id": "gpt-5.4"}, "tokens": {"input": 10, "output": 1}}),
+            )
+            for i in range(6)
+        ]
+        _create_v2_opencode_db(v2_db, rows)
+        cache_db = self.home / "guards-cache.db"
+        sessions = collect_external_sessions(self.home, cache_db=cache_db)
+        self.assertGreaterEqual(len(sessions), 2)
+        with mock.patch("profile_harness_metrics.cache.time.monotonic", side_effect=[100.0, 200.0, 200.0, 200.0]):
+            uncertified = collect_combined_usage_with_options(
+                self.home,
+                UsageQueryOptions(obs_rollup_db=None, cache_db=cache_db, now_utc=self.now, budget_s=1.0),
+            )
+        self.assertEqual(uncertified["status"], "incomplete")
+
+        # 2. Mid-promotion budget expiry must return incomplete (never double-count pending + settled).
+        with mock.patch.object(v2_mod, "V2_CHUNK_ROWS", 2):
+            full1 = collect_combined_usage(self.home, obs_rollup_db=None, cache_db=cache_db, now_utc=self.now)
+            self.assertEqual(full1["status"], "ok")
+            self.assertEqual({r["model"]: r["requests"] for r in full1["all"]}["gpt-5.4"], 6)
+            # Age those 6 rows past V2_SETTLE_MS and append 1 new row; expire after first 2-row chunk.
+            aged_ms = base_now_ms - v2_mod.V2_SETTLE_MS - 120_000
+            with contextlib.closing(sqlite3.connect(v2_db)) as conn:
+                conn.execute("UPDATE session_message SET time_created = ?", (aged_ms,))
+                conn.execute(
+                    "INSERT INTO session_message VALUES ('m-p-6', 'v2-promo', 'assistant', ?, ?)",
+                    (base_now_ms, json.dumps({"model": {"id": "gpt-5.4"}, "tokens": {"input": 10, "output": 1}})),
+                )
+                conn.commit()
+            os.utime(v2_db, (time.time() + 2, time.time() + 2))
+            # Allow chunk 1 to commit, then expire before chunk 2.
+            real_opts = v2_mod.V2SyncOptions
+            ticks = iter([100.0, 200.0, 200.0])
+            with mock.patch.object(
+                v2_mod, "V2SyncOptions", side_effect=lambda **_kw: real_opts(chunk_rows=2, deadline=105.0)
+            ), mock.patch("profile_harness_metrics.opencode_v2.time.monotonic", side_effect=lambda: next(ticks, 200.0)):
+                mid_promo = collect_combined_usage_with_options(
+                    self.home,
+                    UsageQueryOptions(obs_rollup_db=None, cache_db=cache_db, now_utc=self.now, budget_s=None),
+                )
+            self.assertEqual(mid_promo["status"], "incomplete")
+            with contextlib.closing(sqlite3.connect(cache_db)) as conn:
+                promo_extra = json.loads(
+                    conn.execute("SELECT extra_json FROM source_files WHERE source_path = ?", (str(v2_db),)).fetchone()[0]
+                )
+                self.assertEqual(promo_extra["msg_rowid"], 2)
+                self.assertTrue(promo_extra["v2_pending_dirty"])
+            # Completing retry produces exact 7 requests (no double-count).
+            after_promo = collect_combined_usage(self.home, obs_rollup_db=None, cache_db=cache_db, now_utc=self.now)
+            self.assertEqual(after_promo["status"], "ok")
+            self.assertEqual({r["model"]: r["requests"] for r in after_promo["all"]}["gpt-5.4"], 7)
+
+            # 3. Reset source (shrunk settled DB: 6 -> 5 rows) expiring after 2 chunks stays unbootstrapped/incomplete.
+            with contextlib.closing(sqlite3.connect(v2_db)) as conn:
+                conn.execute("DELETE FROM session_message WHERE id IN ('m-p-5', 'm-p-6')")
+                conn.commit()
+            os.utime(v2_db, (time.time() + 4, time.time() + 4))
+            ticks2 = iter([100.0, 101.0, 200.0, 200.0])
+            with mock.patch.object(
+                v2_mod, "V2SyncOptions", side_effect=lambda **_kw: real_opts(chunk_rows=2, deadline=105.0)
+            ), mock.patch("profile_harness_metrics.opencode_v2.time.monotonic", side_effect=lambda: next(ticks2, 200.0)):
+                mid_reset = collect_combined_usage_with_options(
+                    self.home,
+                    UsageQueryOptions(obs_rollup_db=None, cache_db=cache_db, now_utc=self.now, budget_s=None),
+                )
+            self.assertEqual(mid_reset["status"], "incomplete")
+            with contextlib.closing(sqlite3.connect(cache_db)) as conn:
+                reset_extra = json.loads(
+                    conn.execute("SELECT extra_json FROM source_files WHERE source_path = ?", (str(v2_db),)).fetchone()[0]
+                )
+                self.assertEqual(reset_extra["msg_rowid"], 4)
+                self.assertFalse(reset_extra["v2_bootstrapped"])
+            after_reset = collect_combined_usage(self.home, obs_rollup_db=None, cache_db=cache_db, now_utc=self.now)
+            self.assertEqual(after_reset["status"], "ok")
+            self.assertEqual({r["model"]: r["requests"] for r in after_reset["all"]}["gpt-5.4"], 5)
+
+        # 4. Contended cache lock does not write or double-count; returns lagging on bootstrapped cache.
+        lock_file = Path(f"{cache_db}.lock")
+        fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            contended = collect_combined_usage_with_options(
+                self.home,
+                UsageQueryOptions(obs_rollup_db=None, cache_db=cache_db, now_utc=self.now, budget_s=0.05),
+            )
+            self.assertEqual(contended["status"], "ok")
+            self.assertEqual(contended["cache_status"], "lagging")
+            self.assertEqual({r["model"]: r["requests"] for r in contended["all"]}["gpt-5.4"], 5)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+        # 5. Incomplete external session refresh propagates complete=False to collect_incremental.
+        v2_db.unlink()
+        state_file = self.home / "ext-incomplete-state.db"
+        fresh_ext_cache = self.home / "ext-incomplete-cache.db"
+        ext_lock = Path(f"{fresh_ext_cache}.lock")
+        ext_fd = os.open(str(ext_lock), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(ext_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "PROFILE_HARNESS_ROLLUP_DB_FILE": str(fresh_ext_cache),
+                    "PROFILE_HARNESS_SESSIONS_BUDGET_S": "0.05",
+                },
+            ):
+                inc = collect_incremental(self.home, "", str(state_file), self.old_ms, base_now_ms)
+        finally:
+            fcntl.flock(ext_fd, fcntl.LOCK_UN)
+            os.close(ext_fd)
+        self.assertFalse(inc["complete"])
+        self.assertIn("external-harnesses", inc["incomplete_sources"])
+
     def test_lazy_antigravity_summaries_and_external_sessions_skip_v2(self) -> None:
         from profile_harness_metrics import antigravity_discover, opencode_v2 as v2_mod
 

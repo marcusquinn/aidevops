@@ -189,13 +189,6 @@ def _cache_usage_tables(conn: sqlite3.Connection) -> tuple[str, ...]:
     return tuple(tbl for tbl in ("harness_usage", "harness_usage_pending") if tbl in found)
 
 
-_V2_ARCHIVE_SIDS_SQL: dict[str, str] = {
-    "harness_usage": "SELECT DISTINCT source_path, session_id FROM harness_usage WHERE harness = 'opencode-v2'",
-    "harness_usage_pending": (
-        "SELECT DISTINCT source_path, session_id FROM harness_usage_pending WHERE harness = 'opencode-v2'"
-    ),
-}
-
 _READ_USAGE_SQL: dict[str, str] = {
     "harness_usage": (
         "SELECT source_path, harness, hour, model_id, session_id, requests, "
@@ -210,38 +203,46 @@ _READ_USAGE_SQL: dict[str, str] = {
 }
 
 
-def _v2_archive_session_ids(conn: sqlite3.Connection, tables: tuple[str, ...]) -> set[str]:
-    return {
-        str(sid)
-        for table in tables
-        for source_path, sid in conn.execute(_V2_ARCHIVE_SIDS_SQL[table])
-        if sid and _is_v2_archive_source(str(source_path or ""))
-    }
+def _row_tokens(row: UsageRow) -> int:
+    return row.input_tokens + row.output_tokens + row.cache_read_tokens + row.cache_write_tokens
 
 
-def _skip_v2_usage_row(
-    source_path: str, sid: str, obs_sids: set[str], archive_sids: set[str], exclude_v2: bool,
-) -> bool:
-    if exclude_v2 or sid in obs_sids:
-        return True
-    return sid in archive_sids and not _is_v2_archive_source(source_path)
+def _dedupe_v2_session_sources(v2_entries: list[tuple[str, UsageRow]]) -> list[UsageRow]:
+    totals: dict[tuple[str, str], list[int]] = {}
+    for source_path, row in v2_entries:
+        acc = totals.setdefault((row.session_id, source_path), [0, 0])
+        acc[0] += row.requests
+        acc[1] += _row_tokens(row)
+    winners: dict[str, tuple[tuple[int, int, int], str]] = {}
+    for (sid, source_path), (reqs, toks) in totals.items():
+        score = (reqs, toks, 0 if _is_v2_archive_source(source_path) else 1)
+        prev = winners.get(sid)
+        if prev is None or score > prev[0]:
+            winners[sid] = (score, source_path)
+    return [row for source_path, row in v2_entries if winners[row.session_id][1] == source_path]
 
 
 def _read_usage_table(
     conn: sqlite3.Connection,
     table: str,
-    filters: tuple[set[str], set[str], bool],
-) -> list[UsageRow]:
-    obs_sids, archive_sids, exclude_v2 = filters
-    rows: list[UsageRow] = []
+    obs_sids: set[str],
+    exclude_v2: bool,
+) -> tuple[list[UsageRow], list[tuple[str, UsageRow]]]:
+    other_rows: list[UsageRow] = []
+    v2_entries: list[tuple[str, UsageRow]] = []
     for rec in conn.execute(_READ_USAGE_SQL[table]):
         source_path, harness, sid = str(rec[0] or ""), str(rec[1] or ""), str(rec[4] or "")
-        if harness == "opencode-v2" and _skip_v2_usage_row(source_path, sid, obs_sids, archive_sids, exclude_v2):
+        if harness == "opencode-v2" and (exclude_v2 or sid in obs_sids):
             continue
         model = normalize_model(str(rec[3] or ""), harness)
-        if not is_synthetic_model(model):
-            rows.append(_usage_row_from_db_tuple(harness, rec[2], model, sid, rec[5:12]))
-    return rows
+        if is_synthetic_model(model):
+            continue
+        row = _usage_row_from_db_tuple(harness, rec[2], model, sid, rec[5:12])
+        if harness == "opencode-v2":
+            v2_entries.append((source_path, row))
+        else:
+            other_rows.append(row)
+    return other_rows, v2_entries
 
 
 def _read_cache_usage_rows(
@@ -249,11 +250,13 @@ def _read_cache_usage_rows(
 ) -> list[UsageRow]:
     if conn is None:
         return []
-    tables = _cache_usage_tables(conn)
-    archive_sids = set() if exclude_opencode_v2 else _v2_archive_session_ids(conn, tables)
     rows: list[UsageRow] = []
-    for table in tables:
-        rows.extend(_read_usage_table(conn, table, (obs_sids, archive_sids, exclude_opencode_v2)))
+    v2_entries: list[tuple[str, UsageRow]] = []
+    for table in _cache_usage_tables(conn):
+        other_rows, table_v2 = _read_usage_table(conn, table, obs_sids, exclude_opencode_v2)
+        rows.extend(other_rows)
+        v2_entries.extend(table_v2)
+    rows.extend(_dedupe_v2_session_sources(v2_entries))
     return rows
 
 
@@ -298,11 +301,14 @@ def collect_combined_usage_with_options(
     try:
         if cache_status in (CACHE_STATUS_INCOMPLETE, CACHE_STATUS_ERROR):
             return {"status": "incomplete", "cache_status": cache_status, "week": [], "recent": [], "all": [], "harnesses": []}
+        if conn is not None:
+            conn.execute("BEGIN")
         v2_sids = _known_v2_session_ids(conn)
         obs_rows, obs_sids = _read_obs_rollup_rows(opts.obs_rollup_db, v2_sids)
         harness_rows = _read_cache_usage_rows(conn, obs_sids, exclude_opencode_v2=opts.exclude_opencode_v2)
     finally:
         if conn is not None:
+            conn.rollback()
             conn.close()
     return _aggregate_usage_rows(obs_rows + harness_rows, opts.now_utc or dt.datetime.now(UTC), cache_status)
 
