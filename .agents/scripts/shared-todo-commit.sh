@@ -321,30 +321,41 @@ function unpad_task_ids(s,   out, token, parts, count, index_, segment, rebuilt)
 	return out s
 }'
 
-# Task IDs of added/changed TODO.md task rows. A row whose only change is the
-# zero padding of task IDs (task-id-normalize-helper.sh output) is metadata,
+# Task IDs of added/changed live TODO.md task rows. A row whose only change is
+# the zero padding of task IDs (task-id-normalize-helper.sh output) is metadata,
 # not a task publication, and is omitted (GH#37002). Any other difference —
-# checkbox, ref, text — keeps the row in the manifest.
+# checkbox, ref, text — keeps the row in the manifest. Both t-numbered rows and
+# GitHub-numbered rows (GH#NNN) are detected from live lines only (excluding
+# HTML comments and fenced code blocks, GH#43981).
 _todo_changed_task_row_ids() {
 	local repo_path="$1"
-	git -C "$repo_path" diff --no-ext-diff --no-renames --unified=0 HEAD -- TODO.md 2>/dev/null |
-		awk "${_TODO_UNPAD_TASK_IDS_AWK}"'
-			/^@@/ { in_hunk = 1; next }
-			!in_hunk { next }
-			/^-/ { removed[unpad_task_ids(substr($0, 2))]++; next }
-			/^\+/ { added[++added_count] = substr($0, 2) }
-			END {
-				for (row = 1; row <= added_count; row++) {
-					line = added[row]
-					if (!match(line, /^[[:space:]]*- \[[^]]\][[:space:]]+t[1-9][0-9]*(\.[1-9][0-9]*)*/)) continue
-					id = substr(line, RSTART, RLENGTH)
-					normalized = unpad_task_ids(line)
-					# Same row modulo ID padding: one removed row pairs with one added row.
-					if (removed[normalized] > 0) { removed[normalized]--; continue }
-					sub(/^[[:space:]]*- \[[^]]\][[:space:]]+/, "", id)
-					print id
-				}
-			}'
+	[[ -f "${repo_path}/TODO.md" ]] || return 0
+	{
+		if git -C "$repo_path" cat-file -e HEAD:TODO.md 2>/dev/null; then
+			git -C "$repo_path" show HEAD:TODO.md 2>/dev/null | _todo_live_lines
+		fi
+		printf '\034__AIDEVOPS_TODO_DIFF_SEP__\n'
+		_todo_live_lines "${repo_path}/TODO.md"
+	} | awk "${_TODO_UNPAD_TASK_IDS_AWK}"'
+		$0 == "\034__AIDEVOPS_TODO_DIFF_SEP__" { seen_sep = 1; next }
+		!seen_sep {
+			old_rows[unpad_task_ids($0)]++
+			next
+		}
+		{
+			line = $0
+			normalized = unpad_task_ids(line)
+			# Same row modulo ID padding: one old row pairs with one new row.
+			if (old_rows[normalized] > 0) {
+				old_rows[normalized]--
+				next
+			}
+			if (!match(line, /^[[:space:]]*- \[[^]]\][[:space:]]+(t[1-9][0-9]*(\.[1-9][0-9]*)*|GH#[0-9]+(\.[0-9]+)*)([[:space:]]|$)/)) next
+			id = substr(line, RSTART, RLENGTH)
+			sub(/^[[:space:]]*- \[[^]]\][[:space:]]+/, "", id)
+			sub(/[[:space:]]+$/, "", id)
+			print id
+		}'
 	return 0
 }
 
@@ -414,7 +425,7 @@ _todo_changed_task_ids() {
 # Print TODO.md lines outside HTML comments and fenced code blocks (GH#17804
 # guard), so scaffolded format examples never count as real task rows.
 _todo_live_lines() {
-	local todo_file="$1"
+	local todo_file="${1:-}"
 	awk '
 		{
 			line = $0
@@ -434,7 +445,7 @@ _todo_live_lines() {
 				}
 			}
 			print out
-		}' "$todo_file" 2>/dev/null
+		}' ${todo_file:+"$todo_file"} 2>/dev/null
 	return 0
 }
 
@@ -443,34 +454,65 @@ _todo_changed_task_manifest() {
 	local changed_files="$2"
 	local task_ids=""
 	local task_id=""
+	local task_id_regex=""
 	local task_line=""
 	local task_count=0
 	local issue_refs=""
 	local issue_count=0
 	local issue_num=""
+	local row_issue_num=""
 	local manifest=""
 	task_ids=$(_todo_changed_task_ids "$repo_path" "$changed_files")
 	[[ -n "$task_ids" ]] || return 0
 	while IFS= read -r task_id; do
 		[[ -n "$task_id" ]] || continue
+		if [[ "$task_id" == GH#* && ! "$task_id" =~ ^GH#[1-9][0-9]*$ ]]; then
+			printf '[todo_commit_push] Planning publication cannot safely map %s: expected a valid positive GH#NNN task ID.\n' \
+				"$task_id" >&2
+			return 2
+		fi
+		task_id_regex="${task_id//./\\.}"
 		task_count=$(_todo_live_lines "${repo_path}/TODO.md" |
-			grep -Ec "^[[:space:]]*- \[[^]]\][[:space:]]+${task_id}([[:space:]]|$)" || true)
+			grep -Ec "^[[:space:]]*- \[[^]]\][[:space:]]+${task_id_regex}([[:space:]]|$)" || true)
 		if [[ "$task_count" -ne 1 ]]; then
 			printf '[todo_commit_push] Planning publication cannot safely map %s: expected one current TODO entry, found %s.\n' \
 				"$task_id" "$task_count" >&2
 			return 2
 		fi
 		task_line=$(_todo_live_lines "${repo_path}/TODO.md" |
-			grep -E "^[[:space:]]*- \[[^]]\][[:space:]]+${task_id}([[:space:]]|$)") || return 2
-		issue_refs=$(printf '%s\n' "$task_line" | grep -Eo '(^|[[:space:]])ref:GH#[1-9][0-9]*([[:space:]]|$)' || true)
-		issue_count=$(printf '%s\n' "$issue_refs" | grep -c 'ref:GH#' || true)
+			grep -E "^[[:space:]]*- \[[^]]\][[:space:]]+${task_id_regex}([[:space:]]|$)") || return 2
+		issue_refs=$(printf '%s\n' "$task_line" | awk '
+			{
+				for (i = 1; i <= NF; i++) {
+					if ($i ~ /^ref:GH#/) {
+						if ($i ~ /^ref:GH#[1-9][0-9]*$/) {
+							print substr($i, 8)
+						} else {
+							print "INVALID:" $i
+						}
+					}
+				}
+			}')
+		if grep -q '^INVALID:' <<<"$issue_refs"; then
+			printf '[todo_commit_push] Planning publication cannot safely map %s: invalid same-repository ref:GH#NNN field.\n' \
+				"$task_id" >&2
+			return 2
+		fi
+		issue_count=$(printf '%s\n' "$issue_refs" | grep -Ec '^[1-9][0-9]*$' || true)
 		if [[ "$issue_count" -ne 1 ]]; then
 			printf '[todo_commit_push] Planning publication cannot safely map %s: expected one same-repository ref:GH#NNN field, found %s.\n' \
 				"$task_id" "$issue_count" >&2
 			return 2
 		fi
-		issue_num="${issue_refs#*ref:GH#}"
-		issue_num="${issue_num%%[[:space:]]*}"
+		issue_num="$issue_refs"
+		if [[ "$task_id" == GH#* ]]; then
+			row_issue_num="${task_id#GH#}"
+			if [[ "$row_issue_num" != "$issue_num" ]]; then
+				printf '[todo_commit_push] Planning publication cannot safely map %s: row ID does not match ref:GH#%s.\n' \
+					"$task_id" "$issue_num" >&2
+				return 2
+			fi
+		fi
 		manifest="${manifest}${manifest:+$'\n'}${task_id}"$'\t'"${issue_num}"
 	done <<<"$task_ids"
 	printf '%s\n' "$manifest" | sort -u
@@ -872,8 +914,11 @@ _todo_commit_planning_worktree() {
 		return 1
 	fi
 
+	local file=""
 	# shellcheck disable=SC2086 # files is the legacy space-delimited API.
-	git -C "$worktree_path" add $files 2>>"$log_target" || true
+	for file in $files; do
+		git -C "$worktree_path" add "$file" 2>>"$log_target" || true
+	done
 	if git -C "$worktree_path" diff --cached --quiet 2>/dev/null; then
 		printf '%s\n' "[todo_commit_push] No changes staged in planning PR worktree" >>"$log_target"
 		TODO_COMMIT_PUSH_RESULT="$TODO_COMMIT_RESULT_NOOP"

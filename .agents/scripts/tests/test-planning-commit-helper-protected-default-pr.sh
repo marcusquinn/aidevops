@@ -50,7 +50,7 @@ export GIT_CONFIG_NOSYSTEM=1
 
 # Planning publication models an interactive operator, not this test runner's
 # dispatched implementation issue. Keep worker identity out of mock PR bodies.
-unset AIDEVOPS_HEADLESS FULL_LOOP_HEADLESS OPENCODE_HEADLESS WORKER_ISSUE_NUMBER
+unset AIDEVOPS_HEADLESS FULL_LOOP_HEADLESS OPENCODE_HEADLESS WORKER_ISSUE_NUMBER WORKER_REPO_SLUG AIDEVOPS_LOG_FILE
 export AIDEVOPS_SESSION_ORIGIN=interactive
 
 # Fixture setup uses disposable repositories; helper subprocesses still resolve
@@ -934,7 +934,7 @@ test_complete_verified_without_tty_fails_before_edit() {
 	# Even a piped 'y' must not substitute for interactive confirmation.
 	output=$(cd "$work_dir" && printf 'y\n' | "$PLANNING_HELPER" complete t34880 --verified 2>&1) || rc=$?
 	if [[ "$rc" -ne 0 && "$before_todo" == "$(git -C "$work_dir" hash-object TODO.md)" &&
-		"$output" == *"--verified requires interactive confirmation on a TTY"* ]]; then
+	"$output" == *"--verified requires interactive confirmation on a TTY"* ]]; then
 		pass "$name"
 	else
 		fail "$name" "rc=$rc output=$output"
@@ -1146,6 +1146,222 @@ test_protection_decision_fails_closed() {
 	return 0
 }
 
+# GH#43981: completed GitHub-numbered row with matching same-repo ref:GH#NNN
+# publishes a linked non-closing planning PR and ignores fenced/comment samples.
+test_gh_numbered_single_completed_row_creates_linked_pr() {
+	local name="completed GH# row publishes linked non-closing planning PR (GH#43981)"
+	local tmpdir work_dir output rc status head_branch remote_todo pr_body pr_title planning_ref_count
+	tmpdir=$(mktemp -d) || {
+		fail "$name" "mktemp failed"
+		return 0
+	}
+	write_fake_gh "${tmpdir}/bin" || return 0
+	work_dir=$(setup_repo "$tmpdir" false) || return 0
+	cat >>"${work_dir}/TODO.md" <<'EOF'
+<!-- - [ ] GH#99999 Commented sample ref:GH#99999 -->
+```markdown
+- [ ] GH#88888 Fenced sample ref:GH#88888
+```
+- [ ] GH#43981 Protected GH row update ref:GH#43981
+EOF
+	git -C "$work_dir" add TODO.md &&
+		git -C "$work_dir" commit -m "plan: seed GH row" >/dev/null 2>&1 &&
+		git -C "$work_dir" push origin fixture-default >/dev/null 2>&1 || {
+		fail "$name" "seed failed"
+		rm -rf "$tmpdir"
+		return 0
+	}
+	cat >"${work_dir}/TODO.md" <<'EOF'
+# Tasks
+
+<!-- - [x] GH#99999 Commented sample edited ref:GH#99999 -->
+```markdown
+- [x] GH#88888 Fenced sample edited ref:GH#88888
+```
+- [x] GH#43981 Protected GH row update ref:GH#43981
+EOF
+	: >"${tmpdir}/gh.log"
+	rc=0
+	output=$(run_forced_pr_fallback "$tmpdir" "$work_dir" "plan: batch planning updates") || rc=$?
+	status=$(git -C "$work_dir" status --short 2>/dev/null)
+	head_branch=$(cat "${tmpdir}/head" 2>/dev/null || true)
+	pr_body=$(cat "${tmpdir}/body" 2>/dev/null || true)
+	pr_title=$(cat "${tmpdir}/title" 2>/dev/null || true)
+	planning_ref_count=$(git --git-dir="${tmpdir}/remote.git" for-each-ref --format='%(refname)' refs/heads/planning/ | wc -l | tr -d ' ')
+	remote_todo=""
+	if [[ -n "$head_branch" ]]; then
+		git -C "$work_dir" fetch origin "$head_branch" >/dev/null 2>&1 || true
+		remote_todo=$(git -C "$work_dir" show FETCH_HEAD:TODO.md 2>/dev/null || true)
+	fi
+	if [[ "$rc" -eq 0 && -z "$status" && "$planning_ref_count" -eq 1 &&
+		"$head_branch" == planning/* && "$remote_todo" == *"- [x] GH#43981 "* &&
+		"$pr_title" == "GH#43981: plan: batch planning updates" &&
+		"$pr_body" == *"aidevops:planning-task:v1 task=GH#43981 issue=43981"* &&
+		"$pr_body" == *"- For #43981"* &&
+		"$pr_body" != *"99999"* && "$pr_body" != *"88888"* &&
+		"$pr_body" == *"does not update .task-counter"* ]] &&
+		! printf '%s\n' "$pr_body" | grep -Eiq '(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]+#[0-9]+'; then
+		pass "$name"
+	else
+		fail "$name" "rc=$rc status=$status refs=$planning_ref_count title=$pr_title body=$pr_body output=$output"
+	fi
+	rm -rf "$tmpdir"
+	return 0
+}
+
+# GH#43981: multiple completed GH# rows and mixed t/GH batches emit deterministic
+# non-closing references without guessing a single-task title.
+test_gh_numbered_multiple_and_mixed_batch_creates_linked_pr() {
+	local name="multiple GH# rows and mixed t/GH batch link every unique issue (GH#43981)"
+	local tmpdir work_dir output rc body title status
+	tmpdir=$(mktemp -d) || {
+		fail "$name" "mktemp failed"
+		return 0
+	}
+	write_fake_gh "${tmpdir}/bin" || return 0
+	work_dir=$(setup_repo "$tmpdir" false) || return 0
+	printf -- '- [ ] GH#41 First GH task ref:GH#41\n- [ ] GH#42 Second GH task ref:GH#42\n- [ ] t2001 Mixed t task ref:GH#31\n' >>"${work_dir}/TODO.md"
+	git -C "$work_dir" add TODO.md &&
+		git -C "$work_dir" commit -m "plan: seed multi GH and t rows" >/dev/null 2>&1 &&
+		git -C "$work_dir" push origin fixture-default >/dev/null 2>&1 || {
+		fail "$name" "seed failed"
+		rm -rf "$tmpdir"
+		return 0
+	}
+
+	# Multiple completed GH# rows (no t-numbered changes).
+	printf '# Tasks\n\n- [x] GH#41 First GH task ref:GH#41\n- [x] GH#42 Second GH task ref:GH#42\n- [ ] t2001 Mixed t task ref:GH#31\n' >"${work_dir}/TODO.md"
+	: >"${tmpdir}/gh.log"
+	rc=0
+	output=$(run_forced_pr_fallback "$tmpdir" "$work_dir" "plan: batch planning updates") || rc=$?
+	body=$(cat "${tmpdir}/body" 2>/dev/null || true)
+	title=$(cat "${tmpdir}/title" 2>/dev/null || true)
+	status=$(git -C "$work_dir" status --short 2>/dev/null)
+	if [[ "$rc" -ne 0 || -n "$status" || "$title" != "chore: batch planning updates" ||
+		"$body" != *"task=GH#41 issue=41"* || "$body" != *"task=GH#42 issue=42"* ||
+		"$body" != *$'- For #41\n- For #42'* || "$body" == *"t2001"* ]] ||
+		printf '%s\n' "$body" | grep -Eiq '(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]+#[0-9]+'; then
+		fail "$name" "multi-GH failed rc=$rc status=$status title=$title body=$body output=$output"
+		rm -rf "$tmpdir"
+		return 0
+	fi
+
+	# Mixed t-numbered and GH-numbered batch.
+	printf '# Tasks\n\n- [ ] GH#41 First GH task ref:GH#41\n- [x] GH#42 Second GH task ref:GH#42\n- [x] t2001 Mixed t task ref:GH#31\n' >"${work_dir}/TODO.md"
+	: >"${tmpdir}/gh.log"
+	rc=0
+	output=$(run_forced_pr_fallback "$tmpdir" "$work_dir" "plan: batch planning updates") || rc=$?
+	body=$(cat "${tmpdir}/body" 2>/dev/null || true)
+	title=$(cat "${tmpdir}/title" 2>/dev/null || true)
+	status=$(git -C "$work_dir" status --short 2>/dev/null)
+	if [[ "$rc" -eq 0 && -z "$status" && "$title" == "chore: batch planning updates" &&
+		"$body" == *"task=GH#42 issue=42"* && "$body" == *"task=t2001 issue=31"* &&
+		"$body" == *"- For #42"* && "$body" == *"- For #31"* ]] &&
+		! printf '%s\n' "$body" | grep -Eiq '(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]+#[0-9]+'; then
+		pass "$name"
+	else
+		fail "$name" "mixed failed rc=$rc status=$status title=$title body=$body output=$output"
+	fi
+	rm -rf "$tmpdir"
+	return 0
+}
+
+# GH#43981: duplicate, mismatched, missing, or malformed GH# mappings fail
+# before pushing any planning branch and preserve local edits.
+test_gh_numbered_invalid_mappings_fail_before_push() {
+	local name="duplicate, mismatched, missing, and malformed GH# mappings fail before push (GH#43981)"
+	local tmpdir work_dir output rc remote_refs status case_name todo_body expected_msg
+	local -a cases=(
+		"mismatched|- [x] GH#42 Mismatched ref ref:GH#99|row ID does not match ref:GH#99"
+		"duplicate-ref|- [x] GH#42 Duplicate ref ref:GH#42 ref:GH#42|expected one same-repository ref:GH#NNN field, found 2"
+		"missing-ref-with-dep-and-pr|- [x] GH#42 Missing ref blocked-by:GH#42 pr:#42|expected one same-repository ref:GH#NNN field, found 0"
+		"duplicate-row|- [x] GH#42 Row one ref:GH#42\n- [ ] GH#42 Row two ref:GH#42|expected one current TODO entry, found 2"
+		"zero-padded-id|- [x] GH#042 Padded ID ref:GH#042|expected a valid positive GH#NNN task ID"
+	)
+	local entry
+	for entry in "${cases[@]}"; do
+		IFS='|' read -r case_name todo_body expected_msg <<<"$entry"
+		tmpdir=$(mktemp -d) || {
+			fail "$name" "mktemp failed (${case_name})"
+			return 0
+		}
+		write_fake_gh "${tmpdir}/bin" || return 0
+		work_dir=$(setup_repo "$tmpdir" true) || return 0
+		printf '# Tasks\n\n%b\n' "$todo_body" >"${work_dir}/TODO.md"
+		: >"${tmpdir}/gh.log"
+		rc=0
+		output=$(run_forced_pr_fallback "$tmpdir" "$work_dir" "plan: batch planning updates") || rc=$?
+		remote_refs=$(git --git-dir="${tmpdir}/remote.git" for-each-ref --format='%(refname)' refs/heads/planning/)
+		status=$(git -C "$work_dir" status --short)
+		if [[ "$rc" -eq 0 || -n "$remote_refs" || "$status" != *"TODO.md"* || "$output" != *"$expected_msg"* ]]; then
+			fail "$name" "case ${case_name}: rc=$rc refs=$remote_refs status=$status output=$output"
+			rm -rf "$tmpdir"
+			return 0
+		fi
+		rm -rf "$tmpdir"
+	done
+	pass "$name"
+	return 0
+}
+
+# GH#43981: interrupted PR creation after pushing a GH# row reuses the exact
+# recovery head on retry with no second branch and no edits lost.
+test_gh_numbered_interrupted_push_recovers_single_linked_pr() {
+	local name="interrupted GH# planning push recovers one linked PR on original head (GH#43981)"
+	local tmpdir work_dir fail_once output_first output_second rc_first rc_second
+	local branch_first branch_second commit_first commit_second planning_ref_count status pr_body remote_todo
+	tmpdir=$(mktemp -d) || {
+		fail "$name" "mktemp failed"
+		return 0
+	}
+	write_fake_gh "${tmpdir}/bin" || return 0
+	work_dir=$(setup_repo "$tmpdir" false) || return 0
+	printf -- '- [ ] GH#43981 Recoverable GH row ref:GH#43981\n' >>"${work_dir}/TODO.md"
+	git -C "$work_dir" add TODO.md &&
+		git -C "$work_dir" commit -m "plan: seed recoverable GH row" >/dev/null 2>&1 &&
+		git -C "$work_dir" push origin fixture-default >/dev/null 2>&1 || {
+		fail "$name" "seed failed"
+		rm -rf "$tmpdir"
+		return 0
+	}
+	printf '# Tasks\n\n- [x] GH#43981 Recoverable GH row ref:GH#43981\n' >"${work_dir}/TODO.md"
+	: >"${tmpdir}/gh.log"
+	fail_once="${tmpdir}/pr-create-failed"
+
+	rc_first=0
+	output_first=$(GH_STUB_PR_CREATE_FAIL_ONCE_FILE="$fail_once" \
+		run_forced_pr_fallback "$tmpdir" "$work_dir" "plan: batch planning updates") || rc_first=$?
+	branch_first=$(printf '%s\n' "$output_first" | sed -n 's/^AIDEVOPS_PLANNING_RECOVERY_BRANCH=//p')
+	commit_first=$(printf '%s\n' "$output_first" | sed -n 's/^AIDEVOPS_PLANNING_RECOVERY_COMMIT=//p')
+	status=$(git -C "$work_dir" status --short)
+
+	rc_second=0
+	output_second=$(GH_STUB_PR_CREATE_FAIL_ONCE_FILE="$fail_once" \
+		run_forced_pr_fallback "$tmpdir" "$work_dir" "plan: batch planning updates") || rc_second=$?
+	branch_second=$(cat "${tmpdir}/head" 2>/dev/null || true)
+	commit_second=$(git --git-dir="${tmpdir}/remote.git" rev-parse "refs/heads/${branch_second}" 2>/dev/null || true)
+	planning_ref_count=$(git --git-dir="${tmpdir}/remote.git" for-each-ref --format='%(refname)' refs/heads/planning/ | wc -l | tr -d ' ')
+	pr_body=$(cat "${tmpdir}/body" 2>/dev/null || true)
+	remote_todo=$(git --git-dir="${tmpdir}/remote.git" show "refs/heads/${branch_second}:TODO.md" 2>/dev/null || true)
+	if [[ "$rc_first" -ne 0 && "$output_first" == *"AIDEVOPS_PLANNING_RECOVERY_REMOTE_STATE=pushed"* &&
+		"$output_first" == *"AIDEVOPS_PLANNING_RECOVERY_PR_STATE=missing"* &&
+		"$output_first" == *"AIDEVOPS_PLANNING_RECOVERY_SOURCE_STATE=preserved"* &&
+		"$status" == *"TODO.md"* &&
+		"$rc_second" -eq 0 && "$branch_second" == "$branch_first" &&
+		"$commit_second" == "$commit_first" && "$planning_ref_count" -eq 1 &&
+		"$remote_todo" == *"- [x] GH#43981 Recoverable GH row ref:GH#43981"* &&
+		"$pr_body" == *"aidevops:planning-task:v1 task=GH#43981 issue=43981"* &&
+		"$pr_body" == *"- For #43981"* &&
+		-z "$(git -C "$work_dir" status --short)" ]] &&
+		! printf '%s\n' "$pr_body" | grep -Eiq '(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]+#[0-9]+'; then
+		pass "$name"
+	else
+		fail "$name" "first_rc=$rc_first second_rc=$rc_second refs=$planning_ref_count first=$output_first second=$output_second body=$pr_body"
+	fi
+	rm -rf "$tmpdir"
+	return 0
+}
+
 main() {
 	if [[ ! -x "$PLANNING_HELPER" ]]; then
 		fail "planning helper executable" "$PLANNING_HELPER missing or not executable"
@@ -1155,6 +1371,10 @@ main() {
 	test_protected_default_creates_planning_pr
 	test_multi_task_manifest_is_deterministic
 	test_ambiguous_task_mapping_fails_before_push
+	test_gh_numbered_single_completed_row_creates_linked_pr
+	test_gh_numbered_multiple_and_mixed_batch_creates_linked_pr
+	test_gh_numbered_invalid_mappings_fail_before_push
+	test_gh_numbered_interrupted_push_recovers_single_linked_pr
 	test_padding_normalization_publishes_rename_without_manifest
 	test_normalization_with_state_change_still_requires_mapping
 	test_archive_migration_publishes_without_manifest
